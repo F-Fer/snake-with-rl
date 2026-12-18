@@ -1,0 +1,25 @@
+[package]
+name = "slither_sim"
+version = "0.2.0"
+edition = "2024"
+description = "Fast slither.io-style multi-snake simulation for reinforcement learning"
+publish = false
+
+[lib]
+name = "slither_sim"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Python bindings; enabled by maturin (see pyproject.toml). Off for `cargo test`/`cargo run`.
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+rayon = "1.12"
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"], optional = true }
+numpy = { version = "0.30", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false

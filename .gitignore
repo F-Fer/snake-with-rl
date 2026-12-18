@@ -1,19 +1,19 @@
-# Python-generated files
+# Python
 __pycache__/
 *.py[oc]
-build/
-dist/
-wheels/
 *.egg-info
-
-# Virtual environments
 .venv
+.pytest_cache/
+
+# Rust / maturin build output
+target/
+python/slither_env/*.so
 
 # Cursor
 .cursor/
 
+# Training artifacts
 logs/
 videos/
-
-# Pytorch 
+models/
 *.pth
