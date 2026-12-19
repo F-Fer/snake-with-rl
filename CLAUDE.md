@@ -42,6 +42,23 @@ SDL_VIDEODRIVER=dummy .venv/bin/python -m slither_env.viewer --save shot.png --f
 - `src/python.rs` (feature `python`, enabled only by maturin through `pyproject.toml`, so `cargo test` never links Python): the `slither_env._sim.SlitherVec` class. It writes into numpy arrays in place and releases the GIL with `py.detach`.
 - `python/slither_env/`: `SlitherVecEnv` (numpy wrapper owning the buffers), `discrete_actions` (index → (steer, boost) table), and `viewer.py` (pygame debug viewer).
 
+- `training/` contains plain scripts, not a package. They import each other via `sys.path`.
+  - `ppo.py`: single-file PPO. With `--opponent X --opponents-per-env K`, the last K agents of each world are driven by a frozen policy and are excluded from training. It writes `logs/<run>/{progress.csv,config.json}` and TensorBoard events, and saves checkpoints to `models/<run>/`. Checkpoints embed the args and the full env config.
+  - `evaluate.py`: averages the first episode of each agent; `load_policy` loads both checkpoints and baselines.
+  - `versus.py` (`run_versus`): head-to-head in shared worlds.
+  - `round_robin.py`: all pairs. It's resumable from its JSONL and writes a mass-share matrix to `results/round_robin.md`.
+  - `record.py`: mp4 export via the viewer's `draw`.
+  - `plot_curves.py`: learning curves.
+
+World stationarity matters for RL:
+- Without bot lifespans (`bot_mean_lifetime`) and reset warm-up (`warmup_steps`), long-running worlds drift: bots grow without limit and crash into walls. A policy trained there then looks broken when evaluated in a fresh world.
+- `cargo run --release --example world_stats` prints bot mass and death causes over time. Use it after changing bot behaviour or spawning.
+
+Lessons from the first training runs (Dec 2026):
+- **Pure self-play hurt.** Starting from a bot-trained policy and continuing with pure self-play made it worse head-to-head against that starting policy.
+- **Frozen opponents helped.** Training against frozen copies of an earlier policy made the learner clearly better than it.
+- **Watch for exploits of the scripted bots.** One example: edge farming happened when bots avoided the arena edge, leaving food there. Check `evaluate.py`'s `edge_time` and death causes after changing bot behaviour.
+
 Conventions:
 - **Determinism:** each game has its own seeded `Rng` (SplitMix64). Never use thread-local or global randomness in the sim.
 - **Observations:** observation grids are heading-aligned (forward = row 0, left = column 0).

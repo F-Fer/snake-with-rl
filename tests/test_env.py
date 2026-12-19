@@ -82,3 +82,29 @@ def test_discrete_actions_table():
     assert t[0, 0] == 0.0 and t[0, 1] == 0.0
     assert np.all(np.abs(t[:, 0]) <= 1.0)
     assert t[8:, 1].min() == 1.0
+
+
+def test_death_causes_and_stats():
+    env = SlitherVecEnv(4, seed=0, warmup_steps=200)
+    env.reset()
+    rollout(env, 400)
+    eps = env.drain_episodes()
+    assert set(np.unique(eps["cause"])) <= {0, 1, 2}
+    assert ((eps["cause"] > 0) == eps["died"]).all()
+    st = env.stats()
+    assert st["agent_deaths_wall"] + st["agent_deaths_snake"] == int(eps["died"].sum())
+
+
+def test_autopilot_beats_random():
+    def mean_reward(policy):
+        env = SlitherVecEnv(8, seed=1, warmup_steps=500)
+        g, s = env.reset()
+        table = discrete_actions()
+        rng = np.random.default_rng(0)
+        total = 0.0
+        for _ in range(500):
+            a = env.autopilot_actions() if policy == "auto" else table[rng.integers(len(table), size=env.num_agents)]
+            total += env.step(a)[2].sum()
+        return total
+
+    assert mean_reward("auto") > mean_reward("random") + 50

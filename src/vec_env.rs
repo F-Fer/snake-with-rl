@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 
 use crate::config::Config;
-use crate::game::{EpisodeStats, Game, OBS_CHANNELS, OBS_SCALARS};
+use crate::game::{EpisodeStats, Game, GameStats, OBS_CHANNELS, OBS_SCALARS};
 
 pub struct VecEnv {
     pub games: Vec<Game>,
@@ -75,6 +75,31 @@ impl VecEnv {
                 game.step(act, rew, term, trunc);
                 write_all_obs(game, grid, scalars, gl);
             });
+    }
+
+    /// Scripted-bot actions for every agent, written as `(steer, boost)` pairs.
+    pub fn autopilot_actions(&self, out: &mut [f32]) {
+        let na = self.cfg.num_agents;
+        self.games.par_iter().zip(out.par_chunks_mut(na * 2)).for_each(|(g, o)| {
+            for (a, pair) in o.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                pair.copy_from_slice(&g.autopilot_action(a));
+            }
+        });
+    }
+
+    /// Death counters summed over all games.
+    pub fn stats(&self) -> GameStats {
+        let mut t = GameStats::default();
+        for g in &self.games {
+            let s = &g.stats;
+            t.agent_deaths_wall += s.agent_deaths_wall;
+            t.agent_deaths_snake += s.agent_deaths_snake;
+            t.bot_deaths_wall += s.bot_deaths_wall;
+            t.bot_deaths_snake += s.bot_deaths_snake;
+            t.bot_deaths_age += s.bot_deaths_age;
+            t.agent_kills += s.agent_kills;
+        }
+        t
     }
 
     /// Drain finished agent episodes from all games. `agent` is the global agent index.

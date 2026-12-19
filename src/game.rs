@@ -75,6 +75,9 @@ pub struct Snake {
     pub body: VecDeque<Vec2>,
     boost_drop_acc: f32,
     respawn_timer: u32,
+    /// Ticks alive, and the age at which a bot dies of old age (u32::MAX = never).
+    age: u32,
+    max_age: u32,
     // Episode bookkeeping (agents only).
     pub ep_return: f32,
     pub ep_len: u32,
@@ -92,6 +95,27 @@ pub struct EpisodeStats {
     pub kills: u32,
     /// false = truncated by `max_episode_steps`.
     pub died: bool,
+    /// 0 = truncated, 1 = hit the arena edge, 2 = hit another snake.
+    pub cause: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeathCause {
+    Wall = 1,
+    Snake = 2,
+    Age = 3,
+}
+
+/// Cumulative death counters since the last reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameStats {
+    pub agent_deaths_wall: u64,
+    pub agent_deaths_snake: u64,
+    pub bot_deaths_wall: u64,
+    pub bot_deaths_snake: u64,
+    pub bot_deaths_age: u64,
+    /// Bots killed by running into an agent.
+    pub agent_kills: u64,
 }
 
 pub fn radius_for(mass: f32, cfg: &Config) -> f32 {
@@ -119,6 +143,8 @@ impl Snake {
             body: VecDeque::new(),
             boost_drop_acc: 0.0,
             respawn_timer: 0,
+            age: 0,
+            max_age: u32::MAX,
             ep_return: 0.0,
             ep_len: 0,
             ep_kills: 0,
@@ -143,14 +169,15 @@ pub struct Game {
     pub tick: u64,
     /// Finished agent episodes not yet collected by the caller.
     pub finished: Vec<EpisodeStats>,
+    pub stats: GameStats,
     food: BucketGrid<Food>,
     bodies: BucketGrid<BodyPt>,
     max_radius: f32,
     // Scratch buffers reused every tick.
-    deaths: Vec<(usize, Option<usize>)>,
+    deaths: Vec<(usize, DeathCause, Option<usize>)>,
     mass_before: Vec<f32>,
     step_reward: Vec<f32>,
-    step_died: Vec<bool>,
+    step_died: Vec<Option<DeathCause>>,
 }
 
 impl Game {
@@ -166,11 +193,12 @@ impl Game {
             rng: Rng::new(seed),
             tick: 0,
             finished: Vec::new(),
+            stats: GameStats::default(),
             max_radius: 0.0,
             deaths: Vec::new(),
             mass_before: vec![0.0; na],
             step_reward: vec![0.0; na],
-            step_died: vec![false; na],
+            step_died: vec![None; na],
             cfg,
         }
     }
@@ -193,6 +221,7 @@ impl Game {
         self.rng = Rng::new(seed);
         self.tick = 0;
         self.finished.clear();
+        self.stats = GameStats::default();
         self.food.clear();
         self.bodies.clear();
         for s in &mut self.snakes {
@@ -202,6 +231,30 @@ impl Game {
         for i in 0..self.snakes.len() {
             self.respawn(i);
         }
+        if self.cfg.warmup_steps > 0 {
+            self.warm_up(self.cfg.warmup_steps);
+        }
+    }
+
+    /// Let the world settle with agents on autopilot, then respawn the agents fresh and
+    /// clear episode bookkeeping.
+    fn warm_up(&mut self, steps: u32) {
+        let na = self.cfg.num_agents;
+        let mut acts = vec![0.0f32; 2 * na];
+        let (mut r, mut te, mut tr) = (vec![0.0f32; na], vec![0u8; na], vec![0u8; na]);
+        for _ in 0..steps {
+            for a in 0..na {
+                acts[2 * a..2 * a + 2].copy_from_slice(&self.autopilot_action(a));
+            }
+            self.step(&acts, &mut r, &mut te, &mut tr);
+        }
+        for a in 0..na {
+            self.remove_body(a);
+            self.snakes[a].alive = false;
+            self.respawn(a);
+        }
+        self.finished.clear();
+        self.stats = GameStats::default();
     }
 
     // ------------------------------------------------------------------ food access
@@ -248,7 +301,7 @@ impl Game {
         let na = self.cfg.num_agents;
         assert_eq!(actions.len(), 2 * na, "expected one (steer, boost) pair per agent");
         self.step_reward.iter_mut().for_each(|r| *r = 0.0);
-        self.step_died.iter_mut().for_each(|d| *d = false);
+        self.step_died.iter_mut().for_each(|d| *d = None);
 
         for (i, a) in actions.as_chunks::<2>().0.iter().enumerate() {
             let s = &mut self.snakes[i];
@@ -268,7 +321,8 @@ impl Game {
             let s = &mut self.snakes[i];
             s.ep_len += 1;
             s.ep_return += self.step_reward[i];
-            let died = self.step_died[i];
+            let cause = self.step_died[i];
+            let died = cause.is_some();
             let truncated = !died && s.ep_len >= self.cfg.max_episode_steps;
             if died || truncated {
                 self.finished.push(EpisodeStats {
@@ -279,6 +333,7 @@ impl Game {
                     max_mass: s.ep_max_mass,
                     kills: s.ep_kills,
                     died,
+                    cause: cause.map_or(0, |c| c as u8),
                 });
                 terminals[i] = died as u8;
                 truncations[i] = truncated as u8;
@@ -315,6 +370,7 @@ impl Game {
         for i in 0..n {
             if self.snakes[i].alive {
                 self.move_snake(i, &cfg);
+                self.snakes[i].age = self.snakes[i].age.saturating_add(1);
             }
         }
         self.update_max_radius();
@@ -328,13 +384,15 @@ impl Game {
                 continue;
             }
             if s.head.len() + s.radius > cfg.arena_radius {
-                deaths.push((i, None));
+                deaths.push((i, DeathCause::Wall, None));
             } else if let Some(k) = self.collider(i) {
-                deaths.push((i, Some(k)));
+                deaths.push((i, DeathCause::Snake, Some(k)));
+            } else if s.age >= s.max_age {
+                deaths.push((i, DeathCause::Age, None));
             }
         }
-        for &(victim, killer) in &deaths {
-            self.kill(victim, killer, &cfg);
+        for &(victim, cause, killer) in &deaths {
+            self.kill(victim, cause, killer, &cfg);
         }
         let any_deaths = !deaths.is_empty();
         self.deaths = deaths;
@@ -368,7 +426,7 @@ impl Game {
         // 5. Agent rewards (post-death ticks of a dead agent earn nothing).
         for i in 0..cfg.num_agents {
             let s = &self.snakes[i];
-            if !self.step_died[i] && s.alive {
+            if self.step_died[i].is_none() && s.alive {
                 self.step_reward[i] += cfg.reward_mass * (s.mass - self.mass_before[i]);
             }
         }
@@ -468,7 +526,7 @@ impl Game {
         }
     }
 
-    fn kill(&mut self, victim: usize, killer: Option<usize>, cfg: &Config) {
+    fn kill(&mut self, victim: usize, cause: DeathCause, killer: Option<usize>, cfg: &Config) {
         if !self.snakes[victim].alive {
             return;
         }
@@ -488,17 +546,34 @@ impl Game {
         let s = &mut self.snakes[victim];
         s.alive = false;
         s.respawn_timer = cfg.bot_respawn_delay;
+        let st = &mut self.stats;
         if victim < cfg.num_agents {
-            self.step_died[victim] = true;
+            self.step_died[victim] = Some(cause);
             self.step_reward[victim] -= cfg.death_penalty;
+            match cause {
+                DeathCause::Wall => st.agent_deaths_wall += 1,
+                _ => st.agent_deaths_snake += 1,
+            }
+        } else {
+            match cause {
+                DeathCause::Wall => st.bot_deaths_wall += 1,
+                DeathCause::Snake => st.bot_deaths_snake += 1,
+                DeathCause::Age => st.bot_deaths_age += 1,
+            }
         }
         if let Some(k) = killer
-            && self.snakes[k].alive {
-                self.snakes[k].ep_kills += 1;
-                if k < cfg.num_agents && !self.step_died[k] {
+            && self.snakes[k].alive
+        {
+            self.snakes[k].ep_kills += 1;
+            if k < cfg.num_agents {
+                if victim >= cfg.num_agents {
+                    self.stats.agent_kills += 1;
+                }
+                if self.step_died[k].is_none() {
                     self.step_reward[k] += cfg.kill_reward;
                 }
             }
+        }
     }
 
     /// Remove snake `i`'s body points from the grid (its `body` deque is kept).
@@ -525,6 +600,13 @@ impl Game {
         s.radius = radius_for(mass, cfg);
         s.boost_drop_acc = 0.0;
         s.respawn_timer = 0;
+        s.age = 0;
+        s.max_age = if i >= cfg.num_agents && cfg.bot_mean_lifetime > 0.0 {
+            let u = self.rng.f32();
+            (-cfg.bot_mean_lifetime * (1.0 - u).ln()).min(u32::MAX as f32 / 2.0) as u32
+        } else {
+            u32::MAX
+        };
         s.body.clear();
         let back = -Vec2::from_angle(angle);
         for k in 1..=points_for(mass, cfg) {
@@ -605,15 +687,24 @@ impl Game {
                 push(o.head, o.radius);
             }
         }
+        let turn_r = cfg.base_speed / turn_rate_for(s.radius, cfg) * 1.05;
         let hd = s.head.len().max(1e-3);
         let wall_gap = cfg.arena_radius - hd - s.radius;
-        if wall_gap < sense {
-            repulse += -s.head * (3.0 / (hd * wall_gap.max(1.0)));
+        // Only a short-range push: a wide no-go zone would leave a ring of uneaten food
+        // along the edge for agents to farm.
+        let wall_sense = turn_r + 2.0 * s.radius;
+        if wall_gap < wall_sense {
+            repulse += -s.head * (1.0 / (hd * wall_gap.max(1.0)));
+        }
+        // Wall look-ahead: if the point a couple of turning radii ahead is (nearly)
+        // outside the arena, turn towards the centre now; big snakes turn slowly.
+        let probe = s.head + fwd * (2.5 * turn_r + 2.0 * s.radius);
+        if probe.len() + s.radius > cfg.arena_radius - 20.0 {
+            return (-s.head).angle();
         }
 
         // Food inside either turning circle can't be reached without a detour; chasing
         // it makes snakes orbit forever, so skip it and prefer food ahead.
-        let turn_r = cfg.base_speed / turn_rate_for(s.radius, cfg) * 1.05;
         let side = Vec2::new(-fwd.y, fwd.x);
         let mut best: Option<(f32, Vec2)> = None;
         let fr = cfg.bot_food_radius;
@@ -638,6 +729,17 @@ impl Game {
         let mut dir = best.map(|(_, d)| d).unwrap_or(fwd * 0.5);
         dir += repulse * 40.0;
         if dir.len_sq() < 1e-8 { s.angle } else { dir.angle() }
+    }
+
+    /// The scripted-bot policy applied to agent `a`, as an `(steer, boost)` action.
+    /// Useful as a baseline (and for imitation). Never boosts.
+    pub fn autopilot_action(&self, a: usize) -> [f32; 2] {
+        let s = &self.snakes[a];
+        if !s.alive {
+            return [0.0, 0.0];
+        }
+        let target = self.bot_target(a);
+        [(wrap_angle(target - s.angle) / PI).clamp(-1.0, 1.0), 0.0]
     }
 
     // ------------------------------------------------------------------ observation

@@ -72,9 +72,19 @@ class SlitherVecEnv:
         self.sim.step(self._actions, self.grid, self.scalars, self.rewards, self.terminals, self.truncations)
         return self.grid, self.scalars, self.rewards, self.terminals, self.truncations
 
+    def autopilot_actions(self) -> np.ndarray:
+        """Actions [N, 2] of the scripted bot policy for every agent (a baseline)."""
+        out = np.zeros((self.num_agents, 2), dtype=np.float32)
+        self.sim.autopilot_actions(out)
+        return out
+
     def drain_episodes(self) -> dict[str, np.ndarray]:
         """Stats of agent episodes finished since the last call."""
         return self.sim.drain_episodes()
+
+    def stats(self) -> dict[str, int]:
+        """Cumulative death counters (agents/bots, by cause) summed over all games."""
+        return self.sim.stats()
 
     def render_state(self, env: int = 0) -> dict[str, Any]:
         return self.sim.render_state(env)

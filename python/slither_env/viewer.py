@@ -29,7 +29,10 @@ OBS_COLORS = {  # channel -> RGB used in the observation composite
 
 
 def bot_color(i: int) -> tuple[int, int, int]:
+    # Golden-ratio hues, squeezed to skip the green band reserved for agents.
     h = (i * 0.618034) % 1.0
+    h = 0.45 + h * 0.75 if h > 0.2 else h
+    h %= 1.0
     r, g, b = (abs(h * 6 - 3) - 1, 2 - abs(h * 6 - 2), 2 - abs(h * 6 - 4))
     return tuple(int(80 + 150 * min(max(c, 0.0), 1.0)) for c in (r, g, b))
 
@@ -41,6 +44,51 @@ def obs_image(grid: np.ndarray) -> np.ndarray:
         mask = np.clip(grid[ch], 0.0, 1.0)[..., None]
         img = img * (1 - mask) + mask * np.array(OBS_COLORS[ch], dtype=np.float32)
     return img.astype(np.uint8)
+
+
+def draw(screen, font, state: dict, grid, scalars, zoom: float, hud: list[str], follow: int = 0) -> None:
+    """Draw the world centred on snake `follow`'s head, plus (if `grid` is given) the obs panel."""
+    import pygame
+
+    from .env import SCALAR_NAMES
+
+    cx, cy = WORLD_W / 2, H / 2
+    hx, hy = state["snakes"][follow]["points"][0].tolist()
+
+    def to_screen(x, y):
+        return (float(cx + (x - hx) * zoom), float(cy - (y - hy) * zoom))
+
+    screen.fill((18, 18, 28))
+    ax, ay = to_screen(0.0, 0.0)
+    pygame.draw.circle(screen, (90, 40, 40), (ax, ay), float(state["arena_radius"]) * zoom, max(2, int(4 * zoom)))
+    for x, y, v in state["food"].tolist():
+        sx, sy = to_screen(x, y)
+        if 0 <= sx < WORLD_W and 0 <= sy < H:
+            pygame.draw.circle(screen, (255, 200, 40), (sx, sy), max(1.5, (1.5 + v) * zoom * 1.5))
+    for i, s in enumerate(state["snakes"]):
+        if not s["alive"]:
+            continue
+        col = (60, 220, 90) if s["is_agent"] else bot_color(i)
+        if s["boosting"]:
+            col = tuple(min(255, c + 60) for c in col)
+        r = max(1.0, s["radius"] * zoom)
+        pts = s["points"].tolist()
+        for x, y in pts[::-1]:
+            pygame.draw.circle(screen, col, to_screen(x, y), r)
+        pygame.draw.circle(screen, (255, 255, 255), to_screen(*pts[0]), r, max(1, int(r / 4)))
+
+    for k, line in enumerate(hud):
+        screen.blit(font.render(line, True, (220, 220, 220)), (10, 10 + 18 * k))
+
+    pygame.draw.rect(screen, (30, 30, 40), (WORLD_W, 0, PANEL_W, H))
+    if grid is not None:
+        img = obs_image(grid)
+        surf = pygame.surfarray.make_surface(img.transpose(1, 0, 2))
+        size = PANEL_W - 20
+        screen.blit(pygame.transform.scale(surf, (size, size)), (WORLD_W + 10, 10))
+        screen.blit(font.render("observation (forward = up)", True, (200, 200, 200)), (WORLD_W + 10, size + 15))
+        for k, (name, val) in enumerate(zip(SCALAR_NAMES, scalars)):
+            screen.blit(font.render(f"{name:>15} {val:+.2f}", True, (200, 200, 200)), (WORLD_W + 10, size + 40 + 18 * k))
 
 
 def main() -> None:
@@ -106,53 +154,13 @@ def main() -> None:
             last_ep = f"last episode: return {ep_return:.1f} ({'died' if term[0] else 'truncated'})"
             ep_return = 0.0
 
-        # ---- draw world (camera on agent 0's head; world y up)
         state = env.render_state(0)
-        hx, hy = state["snakes"][0]["points"][0].tolist()
-
-        def to_screen(x, y):
-            return (float(cx + (x - hx) * zoom), float(cy - (y - hy) * zoom))
-
-        screen.fill((18, 18, 28))
-        ax, ay = to_screen(0.0, 0.0)
-        pygame.draw.circle(screen, (90, 40, 40), (ax, ay), float(state["arena_radius"]) * zoom, max(2, int(4 * zoom)))
-        for x, y, v in state["food"].tolist():
-            sx, sy = to_screen(x, y)
-            if 0 <= sx < WORLD_W and 0 <= sy < H:
-                pygame.draw.circle(screen, (255, 200, 40), (sx, sy), max(1.5, (1.5 + v) * zoom * 1.5))
-        for i, s in enumerate(state["snakes"]):
-            if not s["alive"]:
-                continue
-            col = (60, 220, 90) if s["is_agent"] else bot_color(i)
-            if s["boosting"]:
-                col = tuple(min(255, c + 60) for c in col)
-            r = max(1.0, s["radius"] * zoom)
-            pts = s["points"].tolist()
-            for x, y in pts[::-1]:
-                pygame.draw.circle(screen, col, to_screen(x, y), r)
-            pygame.draw.circle(screen, (255, 255, 255), to_screen(*pts[0]), r, max(1, int(r / 4)))
-
-        me = state["snakes"][0]
         hud = [
-            f"mass {me['mass']:.1f}  radius {me['radius']:.1f}  return {ep_return:.1f}",
+            f"mass {state['snakes'][0]['mass']:.1f}  return {ep_return:.1f}",
             f"tick {state['tick']}  fps {clock.get_fps():.0f}  zoom {zoom:.2f}",
             last_ep,
         ]
-        for k, line in enumerate(hud):
-            screen.blit(font.render(line, True, (220, 220, 220)), (10, 10 + 18 * k))
-
-        # ---- observation panel
-        pygame.draw.rect(screen, (30, 30, 40), (WORLD_W, 0, PANEL_W, H))
-        if show_obs:
-            img = obs_image(grid[0])
-            surf = pygame.surfarray.make_surface(img.transpose(1, 0, 2))
-            size = PANEL_W - 20
-            screen.blit(pygame.transform.scale(surf, (size, size)), (WORLD_W + 10, 10))
-            screen.blit(font.render("observation (forward = up)", True, (200, 200, 200)), (WORLD_W + 10, size + 15))
-            from .env import SCALAR_NAMES
-
-            for k, (name, val) in enumerate(zip(SCALAR_NAMES, scalars[0])):
-                screen.blit(font.render(f"{name:>15} {val:+.2f}", True, (200, 200, 200)), (WORLD_W + 10, size + 40 + 18 * k))
+        draw(screen, font, state, grid[0] if show_obs else None, scalars[0], zoom, hud)
 
         pygame.display.flip()
         frame += 1

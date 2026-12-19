@@ -17,7 +17,8 @@ The previous Python/pygame version is kept at the git tag `legacy-python`.
 - Dead snakes turn into food along their body.
 - **Boost** is faster, costs mass, and drops part of that mass as food behind you.
 - Bigger snakes are longer and wider, and turn more slowly.
-- Scripted bots seek food, avoid other snakes and the edge, and respawn after dying.
+- Scripted bots seek food and avoid other snakes and the edge. They also die of old age after a random lifetime, which keeps the world's size distribution stable, and they respawn after dying.
+- On reset, the world is first simulated for `warmup_steps` steps (agents on autopilot), and then the agents respawn fresh. Episodes therefore start in a settled world, not an empty one.
 
 All constants are in `src/config.rs` and can be overridden from Python by name.
 
@@ -60,6 +61,27 @@ Debug viewer:
 python -m slither_env.viewer           # agent 0 wanders, right panel shows its observation
 python -m slither_env.viewer --human   # steer with the mouse, boost with click / space
 ```
+
+## Training (PPO)
+
+`training/` holds a CleanRL-style PPO. The network is a small CNN over the grid plus an MLP over the scalars, with discrete actions (12 directions × boost on/off). The CNN runs in bf16.
+
+```bash
+python training/ppo.py --run-name base --total-steps 100_000_000                 # 1 agent + 8 bots per world
+python training/ppo.py --run-name selfplay --num-envs 64 --env num_agents=4 \
+    --env num_bots=6 --env arena_radius=2000 --env food_target=700           # 4 shared-policy agents per world
+python training/evaluate.py --policy models/base/final.pt     # or: random | straight | autopilot
+python training/ppo.py --run-name vs --init models/base/final.pt --num-envs 128 --env num_agents=4 \
+    --env num_bots=6 --env arena_radius=2000 --env food_target=700 \
+    --opponent models/base/final.pt --opponents-per-env 2                    # learn against frozen copies
+python training/versus.py --a models/selfplay/final.pt --b models/base/final.pt   # same worlds, head-to-head
+python training/round_robin.py autopilot models/base/final.pt models/vs/final.pt  # all pairs -> results/round_robin.md
+python training/record.py --policy models/base/final.pt --out videos/base.mp4
+python training/plot_curves.py base selfplay --out results/curves.png
+tensorboard --logdir logs
+```
+
+`autopilot` is the scripted bot policy driving the agent. It's the baseline to beat.
 
 ## Development
 

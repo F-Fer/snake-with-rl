@@ -122,6 +122,15 @@ impl SlitherVec {
         Ok(())
     }
 
+    /// Write the scripted-bot policy's actions for all agents into `out` ([num_agents, 2]).
+    fn autopilot_actions(&self, py: Python<'_>, mut out: PyReadwriteArrayDyn<'_, f32>) -> PyResult<()> {
+        let n = self.inner.num_agents();
+        let out = slice_mut(&mut out, n * 2, "out")?;
+        let inner = &self.inner;
+        py.detach(|| inner.autopilot_actions(out));
+        Ok(())
+    }
+
     /// Finished agent episodes since the last call, as a dict of 1-D arrays.
     fn drain_episodes(&mut self, py: Python<'_>) -> PyResult<Py<PyDict>> {
         let eps = self.inner.drain_episodes();
@@ -133,6 +142,20 @@ impl SlitherVec {
         d.set_item("max_mass", PyArray1::from_iter(py, eps.iter().map(|e| e.max_mass)))?;
         d.set_item("kills", PyArray1::from_iter(py, eps.iter().map(|e| e.kills)))?;
         d.set_item("died", PyArray1::from_iter(py, eps.iter().map(|e| e.died)))?;
+        d.set_item("cause", PyArray1::from_iter(py, eps.iter().map(|e| e.cause)))?;
+        Ok(d.unbind())
+    }
+
+    /// Cumulative death counters summed over all games (since reset).
+    fn stats(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        let s = self.inner.stats();
+        let d = PyDict::new(py);
+        d.set_item("agent_deaths_wall", s.agent_deaths_wall)?;
+        d.set_item("agent_deaths_snake", s.agent_deaths_snake)?;
+        d.set_item("bot_deaths_wall", s.bot_deaths_wall)?;
+        d.set_item("bot_deaths_snake", s.bot_deaths_snake)?;
+        d.set_item("bot_deaths_age", s.bot_deaths_age)?;
+        d.set_item("agent_kills", s.agent_kills)?;
         Ok(d.unbind())
     }
 

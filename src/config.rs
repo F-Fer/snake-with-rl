@@ -82,6 +82,9 @@ config! {
     // --- episode / reward ---
     /// Simulation ticks per env step (action repeat).
     frame_skip: usize = 2,
+    /// On reset, simulate this many env steps (agents on autopilot) and then respawn the
+    /// agents fresh, so episodes start in a settled world rather than an empty one.
+    warmup_steps: u32 = 6000,
     /// Agent episodes are truncated after this many env steps.
     max_episode_steps: u32 = 5000,
     reward_mass: f32 = 1.0,
@@ -98,6 +101,9 @@ config! {
 
     // --- bots ---
     bot_respawn_delay: u32 = 50,
+    /// Bots die of old age after an exponentially distributed lifetime with this mean
+    /// (ticks); keeps the bot size distribution stationary. 0 disables.
+    bot_mean_lifetime: f32 = 8000.0,
     /// Bots re-plan every this many ticks.
     bot_think_interval: u32 = 2,
     bot_sense_radius: f32 = 200.0,
@@ -105,7 +111,7 @@ config! {
 
     // --- spawning ---
     /// Snakes spawn uniformly within this fraction of the arena radius...
-    spawn_radius_frac: f32 = 0.8,
+    spawn_radius_frac: f32 = 0.95,
     /// ...at least this far from any other snake's body (best effort).
     spawn_clearance: f32 = 150.0,
 }

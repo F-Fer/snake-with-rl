@@ -148,7 +148,7 @@ fn truncation_after_max_steps() {
 #[test]
 fn same_seed_same_trajectory() {
     let run = |seed: u64| {
-        let mut g = Game::new(Config { num_agents: 2, ..Config::default() }, seed);
+        let mut g = Game::new(Config { num_agents: 2, warmup_steps: 300, ..Config::default() }, seed);
         for t in 0..400 {
             let a = [((t as f32) * 0.37).sin(), (t % 7 == 0) as u8 as f32, ((t as f32) * 0.11).cos(), 0.0];
             step(&mut g, &a);
@@ -186,7 +186,7 @@ fn observation_is_egocentric() {
 
 #[test]
 fn bots_survive_a_while_and_eat() {
-    let cfg = Config { num_agents: 1, num_bots: 10, ..Config::default() };
+    let cfg = Config { num_agents: 1, num_bots: 10, warmup_steps: 0, ..Config::default() };
     let mut g = Game::new(cfg, 3);
     let start: f32 = g.snakes[1..].iter().map(|s| s.mass).sum();
     for _ in 0..500 {
@@ -196,4 +196,81 @@ fn bots_survive_a_while_and_eat() {
     let mass: f32 = g.snakes[1..].iter().filter(|s| s.alive).map(|s| s.mass).sum();
     assert!(alive >= 5, "only {alive} bots alive");
     assert!(mass > start, "bots did not grow: {mass} <= {start}");
+}
+
+#[test]
+fn warmup_settles_world_and_respawns_agents_fresh() {
+    let cfg = Config { num_agents: 2, warmup_steps: 2000, ..Config::default() };
+    let start_mass = cfg.start_mass;
+    let g = Game::new(cfg, 11);
+    g.check_invariants().unwrap();
+    for s in &g.snakes[..2] {
+        assert!(s.alive);
+        assert_eq!(s.mass, start_mass);
+        assert_eq!(s.ep_len, 0);
+    }
+    assert!(g.finished.is_empty());
+    let bot_mean: f32 = g.snakes[2..].iter().filter(|s| s.alive).map(|s| s.mass).sum::<f32>() / 8.0;
+    assert!(bot_mean > 3.0 * start_mass, "bots did not grow during warm-up: {bot_mean}");
+}
+
+#[test]
+fn bots_do_not_crash_into_the_wall() {
+    let cfg = Config { num_agents: 1, num_bots: 12, warmup_steps: 0, ..Config::default() };
+    let mut g = Game::new(cfg, 5);
+    for _ in 0..4000 {
+        step(&mut g, &[0.0, 0.0]);
+    }
+    assert_eq!(g.stats.bot_deaths_wall, 0, "{:?}", g.stats);
+    assert!(g.stats.bot_deaths_age > 0);
+}
+
+#[test]
+fn wall_appears_on_the_correct_side_of_the_observation() {
+    let cfg = quiet_cfg(1);
+    let (gsz, r) = (cfg.grid_size, cfg.arena_radius);
+    let mut g = Game::empty(cfg, 1);
+    // Near the east edge, heading north: the wall is on the agent's right (high columns).
+    g.place_snake(0, Vec2::new(r - 300.0, 0.0), PI / 2.0, 10.0);
+    let mut grid = vec![0.0; OBS_CHANNELS * gsz * gsz];
+    let mut sc = vec![0.0; OBS_SCALARS];
+    g.write_obs(0, &mut grid, &mut sc);
+    let plane = gsz * gsz;
+    let cols: Vec<usize> = (0..gsz * gsz)
+        .filter(|&k| grid[CH_OUTSIDE * plane + k] > 0.0)
+        .map(|k| k % gsz)
+        .collect();
+    assert!(!cols.is_empty());
+    assert!(cols.iter().all(|&c| c > gsz / 2), "wall cells in columns {:?}", &cols[..cols.len().min(10)]);
+    // Heading straight at the wall: it must be ahead (low rows).
+    g.place_snake(0, Vec2::new(r - 300.0, 0.0), 0.0, 10.0);
+    g.write_obs(0, &mut grid, &mut sc);
+    let rows: Vec<usize> = (0..gsz * gsz).filter(|&k| grid[CH_OUTSIDE * plane + k] > 0.0).map(|k| k / gsz).collect();
+    assert!(rows.iter().all(|&rw| rw < gsz / 2), "wall rows {:?}", &rows[..rows.len().min(10)]);
+}
+
+#[test]
+fn food_does_not_pile_up_at_the_arena_edge() {
+    // Bots that shun the edge leave a food-rich ring for agents to farm (an exploit
+    // PPO found quickly). Food density in the outer 10% of the radius should stay
+    // within ~2x of uniform.
+    let (mut outer, mut total) = (0.0f32, 0.0f32);
+    for seed in 0..4 {
+        let cfg = Config { warmup_steps: 0, ..Config::default() };
+        let r = cfg.arena_radius;
+        let mut g = Game::new(cfg, seed);
+        let mut act = [0.0f32; 2];
+        for _ in 0..6000 {
+            act.copy_from_slice(&g.autopilot_action(0));
+            step(&mut g, &act);
+        }
+        for f in g.food_iter() {
+            total += f.value;
+            if f.pos.len() > 0.9 * r {
+                outer += f.value;
+            }
+        }
+    }
+    let ratio = (outer / total) / (1.0 - 0.81);
+    assert!(ratio < 2.0, "edge food density {ratio:.2}x uniform");
 }

@@ -11,7 +11,7 @@ pub mod math;
 pub mod vec_env;
 
 pub use config::Config;
-pub use game::{EpisodeStats, Game, OBS_CHANNELS, OBS_SCALARS};
+pub use game::{EpisodeStats, Game, GameStats, OBS_CHANNELS, OBS_SCALARS};
 pub use vec_env::VecEnv;
 
 #[cfg(feature = "python")]

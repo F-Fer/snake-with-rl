@@ -16,4 +16,5 @@ python/slither_env/*.so
 logs/
 videos/
 models/
+results/
 *.pth
