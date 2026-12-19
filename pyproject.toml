@@ -1,35 +1,22 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
 
 [project]
-name = "snake-env"
-version = "0.1.0"
-description = "Add your description here"
+name = "slither-env"
+version = "0.2.0"
+description = "Fast slither.io-style environment for reinforcement learning"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = [
-    "ale-py>=0.11.2",
-    "efficientnet-pytorch>=0.7.1",
-    "gymnasium[mujoco,other]>=0.28.1",
-    "imageio[ffmpeg]>=2.37.0",
-    "matplotlib>=3.10.3",
-    "moviepy==1.0.3",
-    "mujoco>=3.3.2",
-    "numpy>=1.21.0",
-    "opencv-python>=4.11.0.86",
-    "pygame>=2.1.0",
-    "requests>=2.32.4",
-    "tensorboard>=2.19.0",
-    "tensordict>=0.8.3",
-    "torch>=2.7.0",
-    "torchrl>=0.8.1",
-    "torchvision>=0.22.0",
-    "tqdm>=4.67.1",
-]
+dependencies = ["numpy>=1.26"]
 
-[tool.setuptools]
-package-dir = {"" = "src"}
+[project.optional-dependencies]
+viewer = ["pygame>=2.5"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[dependency-groups]
+dev = ["pytest>=8", "maturin>=1.9,<2.0"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "slither_env._sim"
+features = ["python"]

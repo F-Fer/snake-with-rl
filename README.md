@@ -1,108 +1,92 @@
-# Slither.io Gymnasium Environment
+# slither-rl
 
-This project implements a Gymnasium environment for a Slither.io-style game, designed for training Reinforcement Learning models. It features continuous movement, and enemy bots. 
+A fast slither.io-style simulator for reinforcement learning, written in Rust with Python bindings.
 
-As part of the project I also trained several rl-algorithms on the environment, including PPO with random network distillation for intrinsic rewards.
+The goal is an agent that plays slither.io. The plan:
 
-![Slither RL Thumbnail](./images/slither-rl-thumbnail.png)
+1. **Environment** (this stage): a fast multi-snake simulation with the game's core rules.
+2. **Vector-observation RL**: PPO on an egocentric grid plus scalar features. No pixels: the real game's client keeps its state in JavaScript, so the same observation can be built there later.
+3. **Calibration** of speeds, turn rates and mass costs against the real game.
 
-## Installation
+The previous Python/pygame version is kept at the git tag `legacy-python`.
 
-### Using `uv` (Recommended)
+## Rules
 
-`uv` is a fast Python package installer and resolver.
+- The arena is circular. Touching its edge kills you.
+- Touching **any part of another snake** with your head kills you, whatever the sizes. Two heads touching kill both. Snakes never collide with themselves.
+- Dead snakes turn into food along their body.
+- **Boost** is faster, costs mass, and drops part of that mass as food behind you.
+- Bigger snakes are longer and wider, and turn more slowly.
+- Scripted bots seek food and avoid other snakes and the edge. They also die of old age after a random lifetime, which keeps the world's size distribution stable, and they respawn after dying.
+- On reset, the world is first simulated for `warmup_steps` steps (agents on autopilot), and then the agents respawn fresh. Episodes therefore start in a settled world, not an empty one.
 
-1.  Create and activate a virtual environment:
-    ```bash
-    uv venv
-    source .venv/bin/activate 
-    # On Windows, use: .venv\Scripts\activate
-    ```
-2.  Install the package and its dependencies:
-    ```bash
-    uv pip install -e .
-    ```
+All constants are in `src/config.rs` and can be overridden from Python by name.
 
-### Using `pip`
+## Setup
 
-1.  Create and activate a virtual environment (optional but recommended):
-    ```bash
-    python -m venv .venv
-    source .venv/bin/activate 
-    # On Windows, use: .venv\Scripts\activate
-    ```
-2.  Install the package and its dependencies:
-    ```bash
-    pip install -e .
-    ```
-
-## Playing the Game
-
-Run the `play.py` script to interact with the environment:
+Requires Rust (stable) and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-python play.py
+uv venv && source .venv/bin/activate
+uv pip install maturin pytest pygame
+maturin develop --release --uv    # build + install the extension into .venv; rerun after Rust changes
 ```
 
-### Controls
--   **Mouse Movement**: Controls the snake's target direction. The snake will smoothly turn towards the cursor.
--   **Q or ESC**: Quit the game.
+If a conda environment is active, maturin refuses to run ("Both VIRTUAL_ENV and CONDA_PREFIX are set"). Run `conda deactivate` first, or prefix the command with `env -u CONDA_PREFIX`.
 
-## Environment Specifications
-
--   **Action Space**: Continuous, `Box(low=-1, high=1, shape=(2,), dtype=np.float32)`. Represents `[cosine_value, sine_value]` for the target direction.
--   **Observation Space**: Image, `Box(low=0, high=255, shape=(H, W, 3), dtype=np.uint8)`. Default is 84x84x3, but configurable via the `screen_size` parameter in `gym.make()`.
--   **Rewards**:
-    -   Change in Length: `+C1 * (current_length - previous_length)`
-    -   Eliminating an Opponent: `+C2 * (opponent_snake_length)`
-    -   Death (collision with wall or longer/equal length snake): `-C3`
-    -   (Constants `C1`, `C2`, `C3` are defined in `SnakeEnv` class, currently `0.1`, `10`, `100` respectively)
-
-## Using the Environment with Gymnasium
+## Usage
 
 ```python
-import gymnasium as gym
 import numpy as np
-import snake_env # Registers 'Snake-v0'
+from slither_env import SlitherVecEnv, discrete_actions
 
-# Environment parameters can be customized:
-env_params = {
-    "world_size": 3000,
-    "snake_segment_radius": 10,
-    "num_bots": 3,
-    "num_foods": 15,
-    "screen_size": 84,  # For the observation image dimensions (HxW)
-    "zoom_level": 1.0   # 1.0 = normal, >1.0 = zoomed out, <1.0 = zoomed in
-}
-env = gym.make('Snake-v0', **env_params)
-
-observation, info = env.reset()
-
-for _ in range(1000):
-    # A simple random action:
-    random_angle = np.random.uniform(0, 2 * np.pi)
-    action = np.array([np.cos(random_angle), np.sin(random_angle)], dtype=np.float32)
-    
-    observation, reward, terminated, truncated, info = env.step(action)
-    
-    print(f"Reward: {reward:.2f}, Length: {info['snake_length']}, Score: {info['score']}")
-
-    if terminated or truncated:
-        print("Episode finished!")
-        observation, info = env.reset()
-
-env.close()
+env = SlitherVecEnv(num_envs=64, seed=0, num_bots=8)        # config overrides by name
+grid, scalars = env.reset()            # [N, 7, 48, 48], [N, 8]
+table = discrete_actions(12)           # index -> (steer, boost)
+actions = table[np.random.randint(len(table), size=env.num_agents)]
+grid, scalars, rewards, terminals, truncations = env.step(actions)
+env.drain_episodes()                   # stats of finished episodes
 ```
 
-## Key Game Mechanics
+- **Action** per agent: `(steer, boost)`. The target heading is `heading + steer * pi`, with steer in [-1, 1]. Boost is on when `boost > 0.5`.
+- **Observation**: a grid around the agent's head, rotated so forward is up. Channels: food, own body, enemy bodies, enemy heads, enemy heading (cos, sin), outside the arena. There are also 8 scalar features (see `slither_env.SCALAR_NAMES`).
+- **Reward**: `reward_mass * Δmass`, minus `death_penalty` on death, plus an optional `kill_reward`.
+- **Multi-agent**: `num_agents` sets how many learner-controlled snakes share each game, for self-play.
+- **Auto-reset**: agents reset automatically. After a done step, the returned observation already belongs to the next episode.
+- **Buffers**: the returned arrays are reused on every step. Copy them if you keep them.
 
--   **Camera**: Always centered on the player's snake head. The `zoom_level` parameter affects how much of the world is captured in the observation.
--   **Movement**: Continuous. The snake attempts to turn towards the angle specified by the action vector, limited by its current agility (which depends on its length).
--   **Collisions**:
-    -   Player snake dies if its head collides with a wall.
-    -   Player snake dies if its head collides with an enemy snake's body.
-    -   In head-to-head collisions between player and bot:
-        -   If player is longer: bot dies, player gets reward.
-        -   If bot is longer or equal length: player dies.
--   **Growth**: Eating food increases the snake's length and score. Bot snakes also eat and grow.
--   **Bots**: AI-controlled snakes that seek food, avoid walls, and can be eliminated. They respawn after a delay.
+Debug viewer:
+
+```bash
+python -m slither_env.viewer           # agent 0 wanders, right panel shows its observation
+python -m slither_env.viewer --human   # steer with the mouse, boost with click / space
+```
+
+## Training (PPO)
+
+`training/` holds a CleanRL-style PPO. The network is a small CNN over the grid plus an MLP over the scalars, with discrete actions (12 directions × boost on/off). The CNN runs in bf16.
+
+```bash
+python training/ppo.py --run-name base --total-steps 100_000_000                 # 1 agent + 8 bots per world
+python training/ppo.py --run-name selfplay --num-envs 64 --env num_agents=4 \
+    --env num_bots=6 --env arena_radius=2000 --env food_target=700           # 4 shared-policy agents per world
+python training/evaluate.py --policy models/base/final.pt     # or: random | straight | autopilot
+python training/ppo.py --run-name vs --init models/base/final.pt --num-envs 128 --env num_agents=4 \
+    --env num_bots=6 --env arena_radius=2000 --env food_target=700 \
+    --opponent models/base/final.pt --opponents-per-env 2                    # learn against frozen copies
+python training/versus.py --a models/selfplay/final.pt --b models/base/final.pt   # same worlds, head-to-head
+python training/round_robin.py autopilot models/base/final.pt models/vs/final.pt  # all pairs -> results/round_robin.md
+python training/record.py --policy models/base/final.pt --out videos/base.mp4
+python training/plot_curves.py base selfplay --out results/curves.png
+tensorboard --logdir logs
+```
+
+`autopilot` is the scripted bot policy driving the agent. It's the baseline to beat.
+
+## Development
+
+```bash
+cargo test                                   # rule tests (tests/rules.rs) + unit tests
+pytest tests                                 # Python binding tests
+cargo run --release --example bench -- 64 5  # throughput: 64 envs for 5 s
+```
