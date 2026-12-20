@@ -40,6 +40,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-grad-norm", type=float, default=0.5)
     p.add_argument("--n-dirs", type=int, default=12, help="discrete steering directions")
     p.add_argument("--no-boost", action="store_true", help="remove boost actions")
+    p.add_argument("--action-kind", choices=["discrete", "continuous"], default="discrete")
+    p.add_argument("--action-mode", choices=["heading", "turn"], default="heading", help="see actions.py")
+    p.add_argument("--arch", choices=["shared", "separate"], default="shared", help="actor/critic encoders")
+    p.add_argument("--init-partial", action="store_true", help="--init: keep fresh init where shapes differ")
+    p.add_argument("--turn-penalty", type=float, default=0.0, help="reward -= c * |steer change| (u units)")
     p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="env config override")
     p.add_argument("--init", default=None, help="checkpoint to start from (weights only)")
     p.add_argument(
@@ -94,8 +99,8 @@ def main() -> None:
     from torch.utils.tensorboard import SummaryWriter
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from actions import ActionSpace
     from model import Agent, load_weights
-    from slither_env import discrete_actions
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -136,12 +141,15 @@ def main() -> None:
         seed=args.seed,
     )
 
-    table = discrete_actions(args.n_dirs, boost=not args.no_boost)
-    n_actions = len(table)
-    agent = Agent(world.grid_shape, world.scalar_dim, n_actions).to(device)
+    space = ActionSpace.from_args(vars(args), world.config)
+    n_actions = space.n
+    continuous = space.kind == "continuous"
+    agent = Agent(
+        world.grid_shape, world.scalar_dim, n_actions, continuous=continuous, shared=args.arch == "shared"
+    ).to(device)
     if args.init:
         ckpt = torch.load(args.init, map_location=device, weights_only=False)
-        load_weights(agent, ckpt["model"])
+        load_weights(agent, ckpt["model"], strict=not args.init_partial)
         print(f"initialised from {args.init}")
     optimizer = torch.optim.Adam(agent.parameters(), lr=args.lr, eps=1e-5)
 
@@ -169,7 +177,7 @@ def main() -> None:
 
     grid_buf = torch.zeros((T, n, C, G, G), dtype=torch.float16, device=device)
     scal_buf = torch.zeros((T, n, S), device=device)
-    act_buf = torch.zeros((T, n), dtype=torch.long, device=device)
+    act_buf = torch.zeros((T, n, 2), device=device) if continuous else torch.zeros((T, n), dtype=torch.long, device=device)
     logp_buf = torch.zeros((T, n), device=device)
     rew_buf = torch.zeros((T, n), device=device)
     done_buf = torch.zeros((T, n), device=device)
@@ -180,6 +188,7 @@ def main() -> None:
     next_scal = torch.from_numpy(world.l_scal).to(device)
     next_done = torch.zeros(n, device=device)
     ret_rms, running_ret = RunningMeanStd(), np.zeros(n, dtype=np.float64)
+    prev_u, fresh = np.zeros(n, np.float32), np.ones(n, bool)  # for --turn-penalty
 
     def save(tag: str, step: int) -> Path:
         path = model_dir / f"{tag}.pt"
@@ -189,7 +198,7 @@ def main() -> None:
     def snapshot(step: int) -> None:
         tag = f"snap_{step / 1e6:06.1f}M"
         save(tag, step)
-        pool.add_snapshot(agent, table, f"{args.run_name}/{tag}")
+        pool.add_snapshot(agent, space, f"{args.run_name}/{tag}")
 
     global_step, next_save = 0, args.save_every
     next_snap = args.snapshot_every if args.snapshot_every else None
@@ -217,14 +226,23 @@ def main() -> None:
                     a, logp, _, v = agent.act(next_grid, next_scal)
                 act_buf[t], logp_buf[t], val_buf[t] = a, logp, v
                 opp_actions = pool.act(world, world.o_grid, world.o_scal) if world.n_opp else None
-                l_eps, o_eps = world.step(table[a.cpu().numpy()], opp_actions)
+                a_np = a.cpu().numpy()
+                env_act = space.to_env(a_np, world.l_scal)
+                if args.turn_penalty:
+                    u = space.table[a_np, 0] if not continuous else a_np[:, 0]
+                    if space.mode == "heading":  # express as a fraction of the max turn
+                        u = np.clip(u * np.pi / (space.step_turn * world.l_scal[:, 7] + 1e-6), -1, 1)
+                    turn_pen = np.where(fresh, 0.0, args.turn_penalty * np.abs(u - prev_u))
+                    prev_u = u
+                l_eps, o_eps = world.step(env_act, opp_actions)
                 pool.record_learner(l_eps)
                 pool.record_opponents(o_eps)
                 l_eps_all += l_eps
                 o_eps_all += o_eps
-                rew = world.l_rew
                 done = np.logical_or(world.l_term, world.l_trunc)
-                raw_reward_sum += float(rew.sum())
+                raw_reward_sum += float(world.l_rew.sum())
+                rew = world.l_rew - turn_pen if args.turn_penalty else world.l_rew
+                fresh = done
                 running_ret = running_ret * args.gamma + rew
                 ret_rms.update(running_ret)
                 running_ret[done] = 0.0
@@ -254,7 +272,8 @@ def main() -> None:
 
             b_grid = grid_buf.reshape(batch, C, G, G)
             b_scal = scal_buf.reshape(batch, S)
-            b_act, b_logp = act_buf.reshape(-1), logp_buf.reshape(-1)
+            b_act = act_buf.reshape(batch, 2) if continuous else act_buf.reshape(-1)
+            b_logp = logp_buf.reshape(-1)
             b_adv, b_ret, b_val = adv.reshape(-1), returns.reshape(-1), val_buf.reshape(-1)
 
             clipfracs, approx_kl = [], torch.tensor(0.0)
@@ -284,7 +303,7 @@ def main() -> None:
             y_pred, y_true = b_val.cpu().numpy(), b_ret.cpu().numpy()
             var_y = np.var(y_true)
             explained_var = float("nan") if var_y == 0 else 1 - np.var(y_true - y_pred) / var_y
-            keys = ("return", "length", "max_mass", "died", "kills", "cause", "group")
+            keys = ("return", "length", "max_mass", "died", "kills", "cause", "group", "turn_flips", "turn_abs")
             eps = {k: np.array([e[k] for e in l_eps_all]) for k in keys}
             opp_returns = np.array([e["return"] for e in o_eps_all])
             mass_now = np.exp(5.0 * world.l_scal[:, 0])
@@ -301,6 +320,8 @@ def main() -> None:
                 "ep_kills": float(np.mean(eps["kills"])) if len(eps["return"]) else float("nan"),
                 "ep_death_wall": float(np.mean(eps["cause"] == 1)) if len(eps["return"]) else float("nan"),
                 "ep_death_snake": float(np.mean(eps["cause"] == 2)) if len(eps["return"]) else float("nan"),
+                "ep_turn_flips": float(np.mean(eps["turn_flips"])) if len(eps["return"]) else float("nan"),
+                "ep_turn_abs": float(np.mean(eps["turn_abs"])) if len(eps["return"]) else float("nan"),
                 "mass_now_mean": float(mass_now.mean()),
                 "opp_ep_return": float(np.mean(opp_returns)) if len(opp_returns) else float("nan"),
                 "reward_per_step": raw_reward_sum / batch,

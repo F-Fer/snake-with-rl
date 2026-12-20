@@ -143,6 +143,8 @@ impl SlitherVec {
         d.set_item("kills", PyArray1::from_iter(py, eps.iter().map(|e| e.kills)))?;
         d.set_item("died", PyArray1::from_iter(py, eps.iter().map(|e| e.died)))?;
         d.set_item("cause", PyArray1::from_iter(py, eps.iter().map(|e| e.cause)))?;
+        d.set_item("turn_abs", PyArray1::from_iter(py, eps.iter().map(|e| e.turn_abs)))?;
+        d.set_item("turn_flips", PyArray1::from_iter(py, eps.iter().map(|e| e.turn_flips)))?;
         Ok(d.unbind())
     }
 

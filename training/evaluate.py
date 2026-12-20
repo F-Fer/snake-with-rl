@@ -35,26 +35,19 @@ def load_policy(spec: str, device, greedy: bool):
     import torch
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from model import Agent, scalar_dim_of
+    from model import build_policy
 
     ckpt = torch.load(spec, map_location=device, weights_only=False)
-    a = ckpt["args"]
-    table = discrete_actions(a["n_dirs"], boost=not a["no_boost"])
-    cfg = ckpt["env_config"]
-    grid_shape = (7, int(cfg["grid_size"]), int(cfg["grid_size"]))
-    sdim = scalar_dim_of(ckpt["model"])  # older checkpoints read only the first 8 scalars
-    agent = Agent(grid_shape, sdim, len(table)).to(device)
-    agent.load_state_dict(ckpt["model"])
-    agent.eval()
+    agent, space, sdim = build_policy(ckpt, device)  # older checkpoints read only the first 8 scalars
 
     @torch.no_grad()
     def act(env, g, s):
         gt = torch.from_numpy(g).to(device)
         st = torch.from_numpy(np.ascontiguousarray(s[:, :sdim])).to(device)
-        idx, *_ = agent.act(gt, st, greedy=greedy)
-        return table[idx.cpu().numpy()]
+        a, *_ = agent.act(gt, st, greedy=greedy)
+        return space.to_env(a.cpu().numpy(), s)
 
-    return act, cfg
+    return act, ckpt["env_config"]
 
 
 def evaluate(act, env_cfg: dict, num_envs: int, seed: int) -> dict[str, float]:
@@ -87,6 +80,9 @@ def evaluate(act, env_cfg: dict, num_envs: int, seed: int) -> dict[str, float]:
     out = {"episodes": len(rows)}
     for key in ("return", "length", "max_mass", "died", "kills"):
         out[key], out[key + "_sem"] = stat(key)
+    if rows and "turn_flips" in rows[0]:
+        out["turn_abs"], _ = stat("turn_abs")
+        out["turn_flips"], _ = stat("turn_flips")
     trunc = [r["final_mass"] for r in rows if not r["died"]]
     out["final_mass_if_survived"] = float(np.mean(trunc)) if trunc else float("nan")
     out["death_wall"] = float(np.mean([r["cause"] == 1 for r in rows]))
@@ -126,6 +122,7 @@ def main() -> None:
         f"max_mass {res['max_mass']:.1f}±{res['max_mass_sem']:.1f}  died {res['died']:.2f} "
         f"(wall {res['death_wall']:.2f}, snake {res['death_snake']:.2f})  kills {res['kills']:.2f}  "
         f"final_mass_if_survived {res['final_mass_if_survived']:.1f}  edge_time {res['edge_time']:.2f}"
+        + (f"  turn_flips {res['turn_flips']:.3f}  turn_abs {res['turn_abs']:.3f}" if "turn_flips" in res else "")
     )
     if args.json:
         with open(args.json, "a") as f:

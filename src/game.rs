@@ -88,6 +88,10 @@ pub struct Snake {
     pub ep_len: u32,
     pub ep_kills: u32,
     pub ep_max_mass: f32,
+    /// Sum of |heading change| per env step, and how often the turn direction flipped.
+    pub ep_turn_abs: f32,
+    pub ep_turn_flips: u32,
+    last_turn_sign: i8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,7 +106,15 @@ pub struct EpisodeStats {
     pub died: bool,
     /// 0 = truncated, 1 = hit the arena edge, 2 = hit another snake.
     pub cause: u8,
+    /// Mean |heading change| per env step (radians).
+    pub turn_abs: f32,
+    /// Fraction of env steps where the turn direction flipped (left <-> right), counting only
+    /// steps that turn by more than `TURN_EPS`. High values = zig-zag motion.
+    pub turn_flips: f32,
 }
+
+/// Heading changes per env step smaller than this (radians) count as "straight".
+pub const TURN_EPS: f32 = 0.02;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeathCause {
@@ -154,6 +166,9 @@ impl Snake {
             ep_len: 0,
             ep_kills: 0,
             ep_max_mass: 0.0,
+            ep_turn_abs: 0.0,
+            ep_turn_flips: 0,
+            last_turn_sign: 0,
         }
     }
 
@@ -183,6 +198,7 @@ pub struct Game {
     mass_before: Vec<f32>,
     step_reward: Vec<f32>,
     step_died: Vec<Option<DeathCause>>,
+    step_angle: Vec<f32>,
 }
 
 impl Game {
@@ -204,6 +220,7 @@ impl Game {
             mass_before: vec![0.0; na],
             step_reward: vec![0.0; na],
             step_died: vec![None; na],
+            step_angle: vec![0.0; na],
             cfg,
         }
     }
@@ -313,6 +330,7 @@ impl Game {
             let steer = if a[0].is_finite() { a[0].clamp(-1.0, 1.0) } else { 0.0 };
             s.target_angle = wrap_angle(s.angle + steer * PI);
             s.boost = a[1] > 0.5;
+            self.step_angle[i] = s.angle;
         }
 
         for _ in 0..self.cfg.frame_skip {
@@ -328,6 +346,17 @@ impl Game {
             s.ep_return += self.step_reward[i];
             let cause = self.step_died[i];
             let died = cause.is_some();
+            if !died {
+                let turn = wrap_angle(s.angle - self.step_angle[i]);
+                s.ep_turn_abs += turn.abs();
+                let sign = if turn > TURN_EPS { 1 } else if turn < -TURN_EPS { -1 } else { 0 };
+                if sign != 0 {
+                    if s.last_turn_sign != 0 && sign != s.last_turn_sign {
+                        s.ep_turn_flips += 1;
+                    }
+                    s.last_turn_sign = sign;
+                }
+            }
             let truncated = !died && s.ep_len >= self.cfg.max_episode_steps;
             if died || truncated {
                 self.finished.push(EpisodeStats {
@@ -339,6 +368,8 @@ impl Game {
                     kills: s.ep_kills,
                     died,
                     cause: cause.map_or(0, |c| c as u8),
+                    turn_abs: s.ep_turn_abs / s.ep_len as f32,
+                    turn_flips: s.ep_turn_flips as f32 / s.ep_len as f32,
                 });
                 terminals[i] = died as u8;
                 truncations[i] = truncated as u8;
@@ -623,6 +654,9 @@ impl Game {
         s.ep_len = 0;
         s.ep_kills = 0;
         s.ep_max_mass = mass;
+        s.ep_turn_abs = 0.0;
+        s.ep_turn_flips = 0;
+        s.last_turn_sign = 0;
         self.max_radius = self.max_radius.max(s.radius);
     }
 

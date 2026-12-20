@@ -293,3 +293,23 @@ fn absolute_wall_scalars_distinguish_arena_sizes() {
     assert!((out[1][8] - 300.0 / 3000.0).abs() < 1e-3, "{}", out[1][8]);
     assert!((out[1][9] - 1.0).abs() < 1e-5);
 }
+
+#[test]
+fn turn_stats_separate_zigzag_from_smooth_turning() {
+    // Two agents in an empty arena, truncated after 40 steps: one alternates hard left/right,
+    // the other turns steadily one way.
+    let cfg = Config { max_episode_steps: 40, warmup_steps: 0, ..quiet_cfg(2) };
+    let mut g = Game::empty(cfg, 1);
+    g.place_snake(0, Vec2::new(-500.0, 0.0), 0.0, 10.0);
+    g.place_snake(1, Vec2::new(500.0, 0.0), 0.0, 10.0);
+    for t in 0..40 {
+        let zig = if t % 2 == 0 { 0.5 } else { -0.5 };
+        step(&mut g, &[zig, 0.0, 0.1, 0.0]);
+    }
+    let eps = std::mem::take(&mut g.finished);
+    assert_eq!(eps.len(), 2, "{eps:?}");
+    let by = |a: u32| eps.iter().find(|e| e.agent == a).unwrap();
+    assert!(by(0).turn_flips > 0.9, "zig-zag flips {}", by(0).turn_flips);
+    assert_eq!(by(1).turn_flips, 0.0);
+    assert!(by(1).turn_abs > 0.1, "{}", by(1).turn_abs);
+}

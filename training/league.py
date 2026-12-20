@@ -25,7 +25,7 @@ class Member:
     name: str
     kind: str  # "autopilot" | "net"
     agent: torch.nn.Module | None = None
-    table: np.ndarray | None = None
+    space: object | None = None  # actions.ActionSpace
     sdim: int = 0
     share: float = 0.5  # EMA mass share vs the learner (prior 0.5)
     episodes: int = 0
@@ -47,18 +47,12 @@ def expand_specs(specs: list[str]) -> list[str]:
 def load_member(spec: str, device) -> Member:
     if spec == "autopilot":
         return Member("autopilot", "autopilot")
-    from model import Agent, scalar_dim_of
-    from slither_env import discrete_actions
+    from model import build_policy
 
     ckpt = torch.load(spec, map_location=device, weights_only=False)
-    a, cfg = ckpt["args"], ckpt["env_config"]
-    table = discrete_actions(a["n_dirs"], boost=not a["no_boost"])
-    sdim = scalar_dim_of(ckpt["model"])
-    agent = Agent((7, int(cfg["grid_size"]), int(cfg["grid_size"])), sdim, len(table)).to(device)
-    agent.load_state_dict(ckpt["model"])
-    agent.eval()
+    agent, space, sdim = build_policy(ckpt, device)
     name = spec.removeprefix("models/").removesuffix(".pt")
-    return Member(name, "net", agent, table, sdim)
+    return Member(name, "net", agent, space, sdim)
 
 
 class OpponentPool:
@@ -88,13 +82,13 @@ class OpponentPool:
             self.assign[:] = self.sample(n_rows)
 
     # ---- membership
-    def add_snapshot(self, agent: torch.nn.Module, table: np.ndarray, name: str) -> None:
+    def add_snapshot(self, agent: torch.nn.Module, space, name: str) -> None:
         snap = copy.deepcopy(agent).eval()
         for p in snap.parameters():
             p.requires_grad_(False)
         sdim = snap.scalar_fc[0].weight.shape[1]
         # Start at the newest snapshot's share, else 0.5: it plays about as well as the learner.
-        self.members.append(Member(name, "net", snap, table, sdim, share=0.5, is_snapshot=True))
+        self.members.append(Member(name, "net", snap, space, sdim, share=0.5, is_snapshot=True))
 
     def latest_snapshot(self) -> int | None:
         for i in range(len(self.members) - 1, -1, -1):
@@ -142,7 +136,7 @@ class OpponentPool:
                 st = torch.from_numpy(scal).to(self.device, non_blocking=True)
             r = torch.from_numpy(rows).to(self.device)
             a, *_ = mem.agent.act(gt[r], st[r, : mem.sdim])
-            out[rows] = mem.table[a.cpu().numpy()]
+            out[rows] = mem.space.to_env(a.cpu().numpy(), scal[rows])
         return out
 
     # ---- bookkeeping
