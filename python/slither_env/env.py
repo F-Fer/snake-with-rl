@@ -38,6 +38,8 @@ SCALAR_NAMES = (
     "centre_dir_cos",
     "centre_dir_sin",
     "turn_rate",
+    "wall_dist_abs",
+    "arena_radius",
 )
 
 

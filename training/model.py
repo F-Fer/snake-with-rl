@@ -56,3 +56,23 @@ class Agent(nn.Module):
         if action is None:
             action = logits.argmax(-1) if greedy else dist.sample()
         return action, dist.log_prob(action), dist.entropy(), self.v(h).squeeze(-1)
+
+
+def scalar_dim_of(state_dict: dict) -> int:
+    """Number of scalar inputs a saved Agent expects (8 for checkpoints made before 2026-12-20)."""
+    return int(state_dict["scalar_fc.0.weight"].shape[1])
+
+
+def load_weights(agent: Agent, state_dict: dict) -> None:
+    """Load weights, zero-padding the scalar input layer if the checkpoint has fewer scalars.
+
+    New scalars are appended at the end of the observation, so an old checkpoint loaded
+    this way behaves exactly as before until training moves the new weights off zero.
+    """
+    sd = dict(state_dict)
+    w = sd["scalar_fc.0.weight"]
+    want = agent.scalar_fc[0].weight.shape[1]
+    if w.shape[1] < want:
+        pad = torch.zeros(w.shape[0], want - w.shape[1], dtype=w.dtype, device=w.device)
+        sd["scalar_fc.0.weight"] = torch.cat([w, pad], dim=1)
+    agent.load_state_dict(sd)

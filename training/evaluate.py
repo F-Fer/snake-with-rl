@@ -35,21 +35,22 @@ def load_policy(spec: str, device, greedy: bool):
     import torch
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from model import Agent
+    from model import Agent, scalar_dim_of
 
     ckpt = torch.load(spec, map_location=device, weights_only=False)
     a = ckpt["args"]
     table = discrete_actions(a["n_dirs"], boost=not a["no_boost"])
     cfg = ckpt["env_config"]
     grid_shape = (7, int(cfg["grid_size"]), int(cfg["grid_size"]))
-    agent = Agent(grid_shape, 8, len(table)).to(device)
+    sdim = scalar_dim_of(ckpt["model"])  # older checkpoints read only the first 8 scalars
+    agent = Agent(grid_shape, sdim, len(table)).to(device)
     agent.load_state_dict(ckpt["model"])
     agent.eval()
 
     @torch.no_grad()
     def act(env, g, s):
         gt = torch.from_numpy(g).to(device)
-        st = torch.from_numpy(s).to(device)
+        st = torch.from_numpy(np.ascontiguousarray(s[:, :sdim])).to(device)
         idx, *_ = agent.act(gt, st, greedy=greedy)
         return table[idx.cpu().numpy()]
 

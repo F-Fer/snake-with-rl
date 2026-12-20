@@ -274,3 +274,22 @@ fn food_does_not_pile_up_at_the_arena_edge() {
     let ratio = (outer / total) / (1.0 - 0.81);
     assert!(ratio < 2.0, "edge food density {ratio:.2}x uniform");
 }
+
+#[test]
+fn absolute_wall_scalars_distinguish_arena_sizes() {
+    // Same normalised position in two arena sizes: scalar 4 matches, 8 and 9 differ.
+    let mut out = Vec::new();
+    for r in [2000.0f32, 3000.0] {
+        let cfg = Config { arena_radius: r, ..quiet_cfg(1) };
+        let mut g = Game::empty(cfg.clone(), 1);
+        g.place_snake(0, Vec2::new(0.9 * r, 0.0), PI / 2.0, 10.0);
+        let mut grid = vec![0.0; OBS_CHANNELS * cfg.grid_size * cfg.grid_size];
+        let mut sc = vec![0.0; OBS_SCALARS];
+        g.write_obs(0, &mut grid, &mut sc);
+        out.push(sc);
+    }
+    assert!((out[0][4] - out[1][4]).abs() < 1e-5);
+    assert!((out[0][8] - 200.0 / 3000.0).abs() < 1e-3, "{}", out[0][8]);
+    assert!((out[1][8] - 300.0 / 3000.0).abs() < 1e-3, "{}", out[1][8]);
+    assert!((out[1][9] - 1.0).abs() < 1e-5);
+}

@@ -26,8 +26,13 @@ pub const CH_ENEMY_DIR_COS: usize = 4;
 pub const CH_ENEMY_DIR_SIN: usize = 5;
 pub const CH_OUTSIDE: usize = 6;
 /// Scalar features: [ln(mass)/5, radius/30, boosting, can_boost, wall_dist/R,
-///                   centre_dir_cos, centre_dir_sin, turn_rate/base_turn_rate]
-pub const OBS_SCALARS: usize = 8;
+///                   centre_dir_cos, centre_dir_sin, turn_rate/base_turn_rate,
+///                   wall_dist/OBS_DIST_SCALE, R/OBS_DIST_SCALE]
+/// The last two give absolute distances, so arenas of different sizes can be told apart.
+/// They were appended after the first 8; older checkpoints read only the first 8.
+pub const OBS_SCALARS: usize = 10;
+/// World units per 1.0 in the absolute-distance scalars.
+pub const OBS_DIST_SCALE: f32 = 3000.0;
 
 const BODY_GRID_CELL: f32 = 128.0;
 const FOOD_GRID_CELL: f32 = 128.0;
@@ -848,6 +853,8 @@ impl Game {
         scalars[5] = rel.cos();
         scalars[6] = rel.sin();
         scalars[7] = turn_rate_for(s.radius, cfg) / cfg.base_turn_rate;
+        scalars[8] = (cfg.arena_radius - hd) / OBS_DIST_SCALE;
+        scalars[9] = cfg.arena_radius / OBS_DIST_SCALE;
     }
 
     /// Fingerprint of the full state, for determinism tests.

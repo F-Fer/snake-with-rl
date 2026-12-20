@@ -2,6 +2,9 @@
 
     python training/ppo.py --run-name base --total-steps 50_000_000
     python training/ppo.py --run-name dense --env arena_radius=1500 --env num_bots=10
+    # league: mixed worlds (see worlds.py) + opponent pool (see league.py)
+    python training/ppo.py --run-name league --worlds mix --init models/base3/final.pt \
+        --pool "models/*/final.pt" --pool autopilot --snapshot-every 5_000_000
 
 Logs: TensorBoard + progress.csv in logs/<run>/, checkpoints in models/<run>/.
 """
@@ -43,6 +46,14 @@ def parse_args() -> argparse.Namespace:
         "--opponent", default=None, help="frozen policy (checkpoint or 'autopilot') for the last --opponents-per-env agents"
     )
     p.add_argument("--opponents-per-env", type=int, default=0, help="agents per world controlled by --opponent")
+    p.add_argument("--worlds", default=None, help="world preset from worlds.PRESETS (overrides --num-envs)")
+    p.add_argument("--world", action="append", default=[], help="extra world group name:envs:learners:opponents[:k=v,..]")
+    p.add_argument("--world-scale", type=float, default=1.0, help="multiply every group's num_envs")
+    p.add_argument("--pool", action="append", default=[], help="opponent pool members: checkpoints, globs, 'autopilot'")
+    p.add_argument("--self-frac", type=float, default=0.2, help="probability of the newest learner snapshot")
+    p.add_argument("--pfsp-frac", type=float, default=0.5, help="weight of PFSP vs uniform among other members")
+    p.add_argument("--pfsp-power", type=float, default=2.0)
+    p.add_argument("--snapshot-every", type=int, default=0, help="agent-steps between learner snapshots added to the pool")
     p.add_argument("--threads", type=int, default=12, help="rayon threads for the simulator")
     p.add_argument("--save-every", type=int, default=10_000_000, help="agent-steps between checkpoints")
     p.add_argument("--log-dir", default="logs")
@@ -83,8 +94,8 @@ def main() -> None:
     from torch.utils.tensorboard import SummaryWriter
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from model import Agent
-    from slither_env import SlitherVecEnv, discrete_actions
+    from model import Agent, load_weights
+    from slither_env import discrete_actions
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -92,38 +103,45 @@ def main() -> None:
     torch.backends.cudnn.benchmark = True
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    from league import OpponentPool
+    from worlds import MultiWorld, WorldSpec, resolve_worlds
+
     env_cfg = parse_env_overrides(args.env)
-    env = SlitherVecEnv(args.num_envs, seed=args.seed, **env_cfg)
-    per_env = int(env.config["num_agents"])
-    k_opp = args.opponents_per_env
-    if k_opp and (not args.opponent or k_opp >= per_env):
-        raise SystemExit("--opponents-per-env needs --opponent and must be < num_agents")
-    slot = np.arange(env.num_agents) % per_env
-    learn_idx, opp_idx = np.where(slot < per_env - k_opp)[0], np.where(slot >= per_env - k_opp)[0]
-    n = len(learn_idx)
-    opp_act = None
-    if k_opp:
-        from evaluate import load_policy
+    if args.worlds or args.world:
+        if args.opponent:
+            raise SystemExit("use --pool instead of --opponent with --worlds/--world")
+        specs = resolve_worlds(args.worlds, args.world, args.world_scale)
+    else:  # single world from --env, as before
+        from slither_env import default_config
 
-        opp_act, _ = load_policy(args.opponent, device, greedy=False)
+        per_env = int(env_cfg.get("num_agents", default_config()["num_agents"]))
+        k_opp = args.opponents_per_env
+        if k_opp and (not args.opponent or k_opp >= per_env):
+            raise SystemExit("--opponents-per-env needs --opponent and must be < num_agents")
+        if args.opponent:
+            args.pool = [args.opponent] + args.pool
+        specs = [WorldSpec("main", args.num_envs, per_env - k_opp, k_opp, {})]
+    world = MultiWorld(specs, env_cfg, args.seed)
+    n = world.n_learn
+    gnames = world.group_names
+    pool = OpponentPool(
+        args.pool if world.n_opp else [],
+        world.n_opp,
+        world.opp_group,
+        len(gnames),
+        device,
+        self_frac=args.self_frac,
+        pfsp_frac=args.pfsp_frac,
+        pfsp_power=args.pfsp_power,
+        seed=args.seed,
+    )
 
-        class OppView:  # env-like view of the opponent rows, for baseline policies
-            num_agents = len(opp_idx)
-
-            @staticmethod
-            def autopilot_actions():
-                return env.autopilot_actions()[opp_idx]
-
-        opp_view = OppView()
-
-    def learner(x):
-        return x[learn_idx] if k_opp else x
     table = discrete_actions(args.n_dirs, boost=not args.no_boost)
     n_actions = len(table)
-    agent = Agent(env.grid_shape, env.scalar_dim, n_actions).to(device)
+    agent = Agent(world.grid_shape, world.scalar_dim, n_actions).to(device)
     if args.init:
-        ckpt = torch.load(args.init, map_location=device)
-        agent.load_state_dict(ckpt["model"])
+        ckpt = torch.load(args.init, map_location=device, weights_only=False)
+        load_weights(agent, ckpt["model"])
         print(f"initialised from {args.init}")
     optimizer = torch.optim.Adam(agent.parameters(), lr=args.lr, eps=1e-5)
 
@@ -131,7 +149,12 @@ def main() -> None:
     model_dir = Path(args.model_dir) / args.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
     model_dir.mkdir(parents=True, exist_ok=True)
-    meta = {"args": vars(args), "env_config": env.config, "n_actions": n_actions}
+    meta = {
+        "args": vars(args),
+        "env_config": world.config,
+        "worlds": [{**vars(sp), "config": sp.config(env_cfg)} for sp in specs],
+        "n_actions": n_actions,
+    }
     (run_dir / "config.json").write_text(json.dumps(meta, indent=2))
     writer = SummaryWriter(str(run_dir))
     csv_file = open(run_dir / "progress.csv", "w", newline="")
@@ -141,8 +164,8 @@ def main() -> None:
     batch = T * n
     mb_size = batch // args.minibatches
     num_updates = max(1, args.total_steps // batch)
-    C, G, _ = env.grid_shape
-    S = env.scalar_dim
+    C, G, _ = world.grid_shape
+    S = world.scalar_dim
 
     grid_buf = torch.zeros((T, n, C, G, G), dtype=torch.float16, device=device)
     scal_buf = torch.zeros((T, n, S), device=device)
@@ -152,9 +175,9 @@ def main() -> None:
     done_buf = torch.zeros((T, n), device=device)
     val_buf = torch.zeros((T, n), device=device)
 
-    grid_all, scal_all = env.reset()
-    next_grid = torch.from_numpy(learner(grid_all)).to(device)
-    next_scal = torch.from_numpy(learner(scal_all)).to(device)
+    world.reset()
+    next_grid = torch.from_numpy(world.l_grid).to(device)
+    next_scal = torch.from_numpy(world.l_scal).to(device)
     next_done = torch.zeros(n, device=device)
     ret_rms, running_ret = RunningMeanStd(), np.zeros(n, dtype=np.float64)
 
@@ -163,11 +186,20 @@ def main() -> None:
         torch.save({"model": agent.state_dict(), "global_step": step, **meta}, path)
         return path
 
+    def snapshot(step: int) -> None:
+        tag = f"snap_{step / 1e6:06.1f}M"
+        save(tag, step)
+        pool.add_snapshot(agent, table, f"{args.run_name}/{tag}")
+
     global_step, next_save = 0, args.save_every
+    next_snap = args.snapshot_every if args.snapshot_every else None
+    if world.n_opp and args.snapshot_every:
+        snapshot(0)  # the starting policy is the first "self" opponent
     start = time.time()
+    groups_desc = ", ".join(f"{sp.name}: {sp.num_envs}x({sp.learners}L+{sp.opponents}O)" for sp in specs)
     print(
-        f"run {args.run_name}: {n} learning agents ({len(opp_idx) if k_opp else 0} opponents), batch {batch}, "
-        f"{num_updates} updates, device {device}",
+        f"run {args.run_name}: {n} learning agents, {world.n_opp} opponent rows, pool {len(pool.members)} "
+        f"[{groups_desc}], batch {batch}, {num_updates} updates, device {device}",
         flush=True,
     )
     try:
@@ -176,6 +208,7 @@ def main() -> None:
                 optimizer.param_groups[0]["lr"] = args.lr * (1.0 - (update - 1.0) / num_updates)
             t_roll = time.time()
             raw_reward_sum = 0.0
+            l_eps_all, o_eps_all = [], []
             for t in range(T):
                 grid_buf[t] = next_grid
                 scal_buf[t] = next_scal
@@ -183,23 +216,22 @@ def main() -> None:
                 with torch.no_grad():
                     a, logp, _, v = agent.act(next_grid, next_scal)
                 act_buf[t], logp_buf[t], val_buf[t] = a, logp, v
-                if k_opp:
-                    actions = np.empty((env.num_agents, 2), np.float32)
-                    actions[learn_idx] = table[a.cpu().numpy()]
-                    actions[opp_idx] = opp_act(opp_view, grid_all[opp_idx], scal_all[opp_idx])
-                else:
-                    actions = table[a.cpu().numpy()]
-                grid_all, scal_all, rew_all, term_all, trunc_all = env.step(actions)
-                rew, term, trunc = learner(rew_all), learner(term_all), learner(trunc_all)
-                done = np.logical_or(term, trunc)
+                opp_actions = pool.act(world, world.o_grid, world.o_scal) if world.n_opp else None
+                l_eps, o_eps = world.step(table[a.cpu().numpy()], opp_actions)
+                pool.record_learner(l_eps)
+                pool.record_opponents(o_eps)
+                l_eps_all += l_eps
+                o_eps_all += o_eps
+                rew = world.l_rew
+                done = np.logical_or(world.l_term, world.l_trunc)
                 raw_reward_sum += float(rew.sum())
                 running_ret = running_ret * args.gamma + rew
                 ret_rms.update(running_ret)
                 running_ret[done] = 0.0
                 norm_rew = np.clip(rew / np.sqrt(ret_rms.var + 1e-8), -10, 10)
                 rew_buf[t] = torch.from_numpy(norm_rew.astype(np.float32)).to(device)
-                next_grid = torch.from_numpy(learner(grid_all)).to(device)
-                next_scal = torch.from_numpy(learner(scal_all)).to(device)
+                next_grid = torch.from_numpy(world.l_grid).to(device)
+                next_scal = torch.from_numpy(world.l_scal).to(device)
                 next_done = torch.from_numpy(done.astype(np.float32)).to(device)
             global_step += batch
             t_roll = time.time() - t_roll
@@ -252,11 +284,10 @@ def main() -> None:
             y_pred, y_true = b_val.cpu().numpy(), b_ret.cpu().numpy()
             var_y = np.var(y_true)
             explained_var = float("nan") if var_y == 0 else 1 - np.var(y_true - y_pred) / var_y
-            all_eps = env.drain_episodes()
-            is_learner = (all_eps["agent"] % per_env) < per_env - k_opp
-            eps = {key: val[is_learner] for key, val in all_eps.items()}
-            opp_returns = all_eps["return"][~is_learner]
-            mass_now = np.exp(5.0 * next_scal[:, 0].cpu().numpy())
+            keys = ("return", "length", "max_mass", "died", "kills", "cause", "group")
+            eps = {k: np.array([e[k] for e in l_eps_all]) for k in keys}
+            opp_returns = np.array([e["return"] for e in o_eps_all])
+            mass_now = np.exp(5.0 * world.l_scal[:, 0])
             elapsed = time.time() - start
             row = {
                 "global_step": global_step,
@@ -283,11 +314,22 @@ def main() -> None:
                 "t_rollout": t_roll,
                 "t_learn": t_learn,
             }
+            if len(gnames) > 1:
+                for gi, gname in enumerate(gnames):
+                    m = eps["group"] == gi if len(eps["return"]) else np.zeros(0, bool)
+                    for key, col in (("return", "return"), ("max_mass", "max_mass"), ("died", "died")):
+                        row[f"{gname}/ep_{key}"] = float(np.mean(eps[col][m])) if m.any() else float("nan")
+                    row[f"{gname}/ep_death_wall"] = float(np.mean(eps["cause"][m] == 1)) if m.any() else float("nan")
+            if world.n_opp:
+                row["pool_size"] = len(pool.members)
+                for name, share, prob, _ in pool.summary():
+                    writer.add_scalar(f"pool_share/{name}", share, global_step)
+                    writer.add_scalar(f"pool_prob/{name}", prob, global_step)
             for k, v in row.items():
                 if k != "global_step":
                     writer.add_scalar(k, v, global_step)
             if csv_writer is None:
-                csv_writer = csv.DictWriter(csv_file, fieldnames=list(row))
+                csv_writer = csv.DictWriter(csv_file, fieldnames=list(row), extrasaction="ignore")
                 csv_writer.writeheader()
             csv_writer.writerow(row)
             csv_file.flush()
@@ -300,6 +342,20 @@ def main() -> None:
                     flush=True,
                 )
 
+            if update % 50 == 0 and world.n_opp:
+                top = sorted(pool.summary(), key=lambda x: -x[2])[:8]
+                print("  pool: " + "  ".join(f"{nm} s={sh:.2f} p={pr:.2f}" for nm, sh, pr, _ in top), flush=True)
+            if len(gnames) > 1 and (update % 10 == 0 or update == 1):
+                print(
+                    "  " + "  ".join(
+                        f"{g}: ret {row[g + '/ep_return']:.0f} mm {row[g + '/ep_max_mass']:.0f} wall {row[g + '/ep_death_wall']:.2f}"
+                        for g in gnames
+                    ),
+                    flush=True,
+                )
+            if next_snap is not None and world.n_opp and global_step >= next_snap:
+                snapshot(global_step)
+                next_snap += args.snapshot_every
             if global_step >= next_save:
                 save(f"step_{global_step // 1_000_000:04d}M", global_step)
                 next_save += args.save_every
@@ -313,6 +369,7 @@ def main() -> None:
         print(f"saved {path}", flush=True)
         writer.close()
         csv_file.close()
+        world.close()
 
 
 if __name__ == "__main__":

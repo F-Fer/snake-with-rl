@@ -43,7 +43,11 @@ SDL_VIDEODRIVER=dummy .venv/bin/python -m slither_env.viewer --save shot.png --f
 - `python/slither_env/`: `SlitherVecEnv` (numpy wrapper owning the buffers), `discrete_actions` (index → (steer, boost) table), and `viewer.py` (pygame debug viewer).
 
 - `training/` contains plain scripts, not a package. They import each other via `sys.path`.
-  - `ppo.py`: single-file PPO. With `--opponent X --opponents-per-env K`, the last K agents of each world are driven by a frozen policy and are excluded from training. It writes `logs/<run>/{progress.csv,config.json}` and TensorBoard events, and saves checkpoints to `models/<run>/`. Checkpoints embed the args and the full env config.
+  - `ppo.py`: single-file PPO. It writes `logs/<run>/{progress.csv,config.json}` and TensorBoard events, and saves checkpoints to `models/<run>/`. Checkpoints embed the args, the world specs, and as `env_config` the first world group's config (what `evaluate.py` uses by default).
+    - `--worlds <preset>` / `--world name:envs:learners:opponents[:k=v,..]` (`worlds.py`): several `SlitherVecEnv` groups with different configs, stepped concurrently as one batch. Learner rows of all groups are concatenated; opponent rows go to the pool.
+    - `--pool` (`league.py`): opponent rows are each assigned a frozen member (checkpoint, glob, or `autopilot`), re-sampled when that snake's episode ends. `--snapshot-every` adds learner snapshots; sampling mixes the newest snapshot (`--self-frac`), uniform, and PFSP on each member's mass share vs the learner.
+    - Legacy `--opponent X --opponents-per-env K` still works: a single world whose last K agents per game use X.
+  - `eval_suite.py`: the standard check for a candidate: bot world, 2v2 head-to-heads in the 4-agent world (vs3b and gen2b are held out of all league pools), and the crowded `gauntlet.py` (4 candidate snakes + 8-policy panel). Appends to `results/suite.jsonl`.
   - `evaluate.py`: averages the first episode of each agent; `load_policy` loads both checkpoints and baselines.
   - `versus.py` (`run_versus`): head-to-head in shared worlds.
   - `round_robin.py`: all pairs. It's resumable from its JSONL and writes a mass-share matrix to `results/round_robin.md`.
@@ -63,3 +67,5 @@ Conventions:
 - **Determinism:** each game has its own seeded `Rng` (SplitMix64). Never use thread-local or global randomness in the sim.
 - **Observations:** observation grids are heading-aligned (forward = row 0, left = column 0).
 - **Changing the observation layout:** if you change channels or scalars, update `OBS_CHANNELS`/`OBS_SCALARS` and the `CH_*` constants in `game.rs`, plus `CHANNEL_NAMES`/`SCALAR_NAMES` in `python/slither_env/env.py`.
+- **Old checkpoints stay usable:** append new scalars at the end. `load_policy` and the pool feed a checkpoint only as many scalars as it was trained with (`model.scalar_dim_of`), and `model.load_weights` zero-pads the input layer for `--init`. Checkpoints from before 2026-12-20 use 8 scalars; current ones use 10.
+- **GPU memory:** two concurrent training runs fill the 8 GB card; run evaluations with `CUDA_VISIBLE_DEVICES=` (CPU) meanwhile.
