@@ -92,8 +92,13 @@ config! {
     kill_reward: f32 = 0.0,
 
     // --- observation ---
-    /// Half-width of the square egocentric view (world units).
+    /// Half-width of the square egocentric view (world units) for a start-sized snake.
     view_radius: f32 = 500.0,
+    /// Zoom out with size, like slither.io: view = view_radius * min(view_zoom_max,
+    /// (radius / base_radius)^view_zoom_exp). 0 = fixed view. The grid keeps its cell count,
+    /// so cells get coarser as the view grows.
+    view_zoom_exp: f32 = 0.0,
+    view_zoom_max: f32 = 2.0,
     /// The view is rasterised into grid_size x grid_size cells.
     grid_size: usize = 48,
     /// Multiplier on food value written into the food channel.

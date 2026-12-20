@@ -143,6 +143,15 @@ pub fn points_for(mass: f32, cfg: &Config) -> usize {
     (cfg.points_base + cfg.points_sqrt * mass.max(0.0).sqrt()).round().max(2.0) as usize
 }
 
+/// Half-width of the observation window for a snake of this radius (see `view_zoom_exp`).
+pub fn view_radius_for(radius: f32, cfg: &Config) -> f32 {
+    if cfg.view_zoom_exp == 0.0 {
+        return cfg.view_radius;
+    }
+    let zoom = (radius / cfg.base_radius).max(1.0).powf(cfg.view_zoom_exp);
+    cfg.view_radius * zoom.min(cfg.view_zoom_max.max(1.0))
+}
+
 pub fn turn_rate_for(radius: f32, cfg: &Config) -> f32 {
     cfg.base_turn_rate / (1.0 + cfg.turn_size_decay * (radius / cfg.base_radius - 1.0).max(0.0))
 }
@@ -797,7 +806,7 @@ impl Game {
             return;
         }
 
-        let v = cfg.view_radius;
+        let v = view_radius_for(s.radius, cfg);
         let inv_cell = g as f32 / (2.0 * v);
         let fwd = Vec2::from_angle(s.angle);
         let left = Vec2::new(-fwd.y, fwd.x);

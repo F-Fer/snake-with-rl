@@ -313,3 +313,24 @@ fn turn_stats_separate_zigzag_from_smooth_turning() {
     assert_eq!(by(1).turn_flips, 0.0);
     assert!(by(1).turn_abs > 0.1, "{}", by(1).turn_abs);
 }
+
+#[test]
+fn zoom_widens_the_view_of_big_snakes() {
+    // Food 700 units ahead: outside a small snake's fixed 500-unit view, inside a big
+    // snake's zoomed-out view; without zoom the big snake does not see it either.
+    let seen = |zoom_exp: f32, mass: f32| -> bool {
+        let cfg = Config { view_zoom_exp: zoom_exp, ..quiet_cfg(1) };
+        let gsz = cfg.grid_size;
+        let mut g = Game::empty(cfg, 1);
+        g.place_snake(0, Vec2::new(0.0, 0.0), 0.0, mass);
+        g.add_food(Vec2::new(700.0, 0.0), 1.0);
+        let mut grid = vec![0.0; OBS_CHANNELS * gsz * gsz];
+        let mut sc = vec![0.0; OBS_SCALARS];
+        g.write_obs(0, &mut grid, &mut sc);
+        grid[CH_FOOD * gsz * gsz..(CH_FOOD + 1) * gsz * gsz].iter().any(|&v| v > 0.0)
+    };
+    assert!(!seen(0.0, 10.0));
+    assert!(!seen(0.0, 2000.0));
+    assert!(!seen(0.6, 10.0));
+    assert!(seen(0.6, 2000.0));
+}
