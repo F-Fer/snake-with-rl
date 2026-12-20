@@ -135,6 +135,7 @@ def main() -> None:
         world.opp_group,
         len(gnames),
         device,
+        world.scalar_dim,
         self_frac=args.self_frac,
         pfsp_frac=args.pfsp_frac,
         pfsp_power=args.pfsp_power,

@@ -81,6 +81,24 @@ class Agent(nn.Module):
         ab = nn.functional.softplus(out[:, :2]) + 1.0
         return (torch.distributions.Beta(ab[:, 0], ab[:, 1]), torch.distributions.Bernoulli(logits=out[:, 2]))
 
+    def pi_out(self, grid: torch.Tensor, scalars: torch.Tensor) -> torch.Tensor:
+        """Raw policy-head output (logits, or Beta/Bernoulli parameters)."""
+        return self.pi(self.enc(grid, scalars, self.amp))
+
+    forward = pi_out  # for torch.func.functional_call (batched opponent pool)
+
+    def sample(self, out: torch.Tensor, greedy: bool = False) -> torch.Tensor:
+        """Actions from raw `pi_out` output (no gradients needed)."""
+        if not self.continuous:
+            return out.argmax(-1) if greedy else torch.distributions.Categorical(logits=out).sample()
+        ab = nn.functional.softplus(out[:, :2]) + 1.0
+        if greedy:
+            x, b = ab[:, 0] / ab.sum(1), (out[:, 2] > 0).float()
+        else:
+            x = torch.distributions.Beta(ab[:, 0], ab[:, 1]).sample()
+            b = torch.distributions.Bernoulli(logits=out[:, 2]).sample()
+        return torch.stack([2.0 * x - 1.0, b], dim=1)
+
     def act(self, grid: torch.Tensor, scalars: torch.Tensor, action: torch.Tensor | None = None, greedy: bool = False):
         """Returns (action, log_prob, entropy, value). Discrete actions are indices [N];
         continuous actions are [N, 2] = (u in [-1, 1], boost in {0, 1})."""
