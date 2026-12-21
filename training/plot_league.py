@@ -30,11 +30,12 @@ def main() -> None:
         for c in d.columns:
             if c.endswith("/" + args.metric) and c.split("/")[0] not in groups:
                 groups.append(c.split("/")[0])
-    panels = groups + ["turn_flips"]
-    fig, axes = plt.subplots(1, len(panels), figsize=(4.2 * len(panels), 3.4))
+    panels = (groups or ["all"]) + ["turn_flips"]  # single-world runs log no per-group columns
+    fig, axes = plt.subplots(1, len(panels), figsize=(4.2 * len(panels), 3.4), squeeze=False)
+    axes = axes[0]
     colors = {r: f"C{i}" for i, r in enumerate(data)}  # fixed per run: not every run logs every column
     for ax, g in zip(axes, panels):
-        col = "ep_turn_flips" if g == "turn_flips" else f"{g}/{args.metric}"
+        col = {"turn_flips": "ep_turn_flips", "all": args.metric}.get(g, f"{g}/{args.metric}")
         for run, d in data.items():
             if col in d:
                 y = d[col].rolling(args.smooth, min_periods=1).mean()
