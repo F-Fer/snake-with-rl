@@ -122,6 +122,19 @@ impl SlitherVec {
         Ok(())
     }
 
+    /// Rows whose mask entry is nonzero keep the fixed view when zoom is on ([num_agents] u8).
+    fn set_zoom_off(&mut self, mask: PyReadonlyArrayDyn<'_, u8>) -> PyResult<()> {
+        let mask = mask
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("mask must be C-contiguous"))?;
+        if mask.len() != self.inner.num_agents() {
+            return Err(PyValueError::new_err("mask must have num_agents entries"));
+        }
+        let off: Vec<bool> = mask.iter().map(|&m| m != 0).collect();
+        self.inner.set_zoom_off(&off);
+        Ok(())
+    }
+
     /// Write the scripted-bot policy's actions for all agents into `out` ([num_agents, 2]).
     fn autopilot_actions(&self, py: Python<'_>, mut out: PyReadwriteArrayDyn<'_, f32>) -> PyResult<()> {
         let n = self.inner.num_agents();

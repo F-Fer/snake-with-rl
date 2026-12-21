@@ -19,8 +19,11 @@ from pathlib import Path
 import numpy as np
 
 
-def run_versus(act_a, act_b, cfg: dict, per_side: int, num_envs: int, seed: int) -> dict:
-    """Play `per_side` agents of each policy per world; stats of every agent's first episode."""
+def run_versus(
+    act_a, act_b, cfg: dict, per_side: int, num_envs: int, seed: int, zoom: tuple[bool, bool] = (True, True)
+) -> dict:
+    """Play `per_side` agents of each policy per world; stats of every agent's first episode.
+    With `view_zoom_exp` > 0, a side with zoom False keeps the fixed view."""
     from slither_env import SlitherVecEnv
 
     k = per_side
@@ -38,6 +41,8 @@ def run_versus(act_a, act_b, cfg: dict, per_side: int, num_envs: int, seed: int)
             return env.autopilot_actions()[self.idx]
 
     va, vb = View(np.where(side == 0)[0]), View(np.where(side == 1)[0])
+    if not all(zoom):
+        env.set_zoom_off(~np.asarray(zoom)[side])
     g, s = env.reset()
     first: dict[int, dict] = {}
     for _ in range(int(env.config["max_episode_steps"]) + 2):
@@ -75,6 +80,7 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=777)
     p.add_argument("--env", action="append", default=None, help=f"default: {DEFAULT_ENV}")
     p.add_argument("--json", default=None)
+    p.add_argument("--no-zoom-b", action="store_true", help="with view_zoom_exp > 0, B keeps the fixed view")
     args = p.parse_args()
     os.environ.setdefault("RAYON_NUM_THREADS", "6")
 
@@ -87,7 +93,10 @@ def main() -> None:
     act_a, _ = load_policy(args.a, device, greedy=False)
     act_b, _ = load_policy(args.b, device, greedy=False)
     cfg = {kv.split("=")[0]: float(kv.split("=")[1]) for kv in (args.env or DEFAULT_ENV)}
-    res = {"a": args.a, "b": args.b, **run_versus(act_a, act_b, cfg, args.per_side, args.num_envs, args.seed)}
+    res = {"a": args.a, "b": args.b, **run_versus(act_a, act_b, cfg, args.per_side, args.num_envs, args.seed, (True, not args.no_zoom_b))}
+    if args.no_zoom_b:
+        res["zoom_b"] = False
+    res["env"] = cfg
     for name in ("a", "b"):
         print(
             f"{name.upper()} {res[name]}: return {res[name + '_return']:.1f}±{res[name + '_return_sem']:.1f}  "

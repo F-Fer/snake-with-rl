@@ -32,9 +32,12 @@ PANEL = [
 ]
 
 
-def run_ffa(acts: list, seats: list[int], cfg: dict, num_envs: int, seed: int) -> list[list[dict]]:
+def run_ffa(
+    acts: list, seats: list[int], cfg: dict, num_envs: int, seed: int, zoom: list[bool] | None = None
+) -> list[list[dict]]:
     """Policy p controls seats[p] snakes per world. Returns, per policy, the first-episode
-    stats of each of its snakes."""
+    stats of each of its snakes. With `view_zoom_exp` > 0, policies with zoom[p] False keep the
+    fixed view."""
     from slither_env import SlitherVecEnv
 
     per = sum(seats)
@@ -51,6 +54,8 @@ def run_ffa(acts: list, seats: list[int], cfg: dict, num_envs: int, seed: int) -
             return env.autopilot_actions()[self.idx]
 
     views = [View(np.where(owner == p)[0]) for p in range(len(acts))]
+    if zoom is not None:
+        env.set_zoom_off(~np.asarray(zoom)[owner])
     g, s = env.reset()
     first: dict[int, dict] = {}
     for _ in range(int(env.config["max_episode_steps"]) + 2):
@@ -78,8 +83,11 @@ def summarize(rows: list[dict]) -> dict:
     return out
 
 
-def gauntlet(cand_act, panel_acts: list, cfg: dict, cand_slots: int, num_envs: int, seed: int) -> dict:
-    res = run_ffa([cand_act, *panel_acts], [cand_slots] + [1] * len(panel_acts), cfg, num_envs, seed)
+def gauntlet(
+    cand_act, panel_acts: list, cfg: dict, cand_slots: int, num_envs: int, seed: int, panel_zoom: bool = True
+) -> dict:
+    zoom = None if panel_zoom else [True] + [False] * len(panel_acts)
+    res = run_ffa([cand_act, *panel_acts], [cand_slots] + [1] * len(panel_acts), cfg, num_envs, seed, zoom)
     cand = summarize(res[0])
     panel = [summarize(r) for r in res[1:]]
     panel_mass = float(np.mean([p["max_mass"] for p in panel]))

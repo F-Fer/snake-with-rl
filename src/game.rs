@@ -199,6 +199,9 @@ pub struct Game {
     /// Finished agent episodes not yet collected by the caller.
     pub finished: Vec<EpisodeStats>,
     pub stats: GameStats,
+    /// Bit `a` set: agent `a` keeps the fixed view even when `view_zoom_exp` > 0, so policies
+    /// trained with and without zoom can share a world. Kept across resets.
+    pub zoom_off: u64,
     food: BucketGrid<Food>,
     bodies: BucketGrid<BodyPt>,
     max_radius: f32,
@@ -224,6 +227,7 @@ impl Game {
             tick: 0,
             finished: Vec::new(),
             stats: GameStats::default(),
+            zoom_off: 0,
             max_radius: 0.0,
             deaths: Vec::new(),
             mass_before: vec![0.0; na],
@@ -806,7 +810,11 @@ impl Game {
             return;
         }
 
-        let v = view_radius_for(s.radius, cfg);
+        let v = if a < 64 && self.zoom_off >> a & 1 == 1 {
+            cfg.view_radius
+        } else {
+            view_radius_for(s.radius, cfg)
+        };
         let inv_cell = g as f32 / (2.0 * v);
         let fwd = Vec2::from_angle(s.angle);
         let left = Vec2::new(-fwd.y, fwd.x);

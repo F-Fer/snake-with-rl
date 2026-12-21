@@ -33,6 +33,7 @@ def main() -> None:
     p.add_argument("--json", default="results/suite.jsonl")
     p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="override in every world (e.g. view_zoom_exp=0.6)")
     p.add_argument("--tag", default="", help="stored with each result, to tell env variants apart")
+    p.add_argument("--zoom-only-candidate", action="store_true", help="rivals and the crowd panel keep the fixed view (for zoom-trained candidates)")
     p.add_argument("--threads", type=int, default=4)
     args = p.parse_args()
     os.environ.setdefault("RAYON_NUM_THREADS", str(args.threads))
@@ -55,7 +56,7 @@ def main() -> None:
 
     def emit(rec: dict) -> None:
         if args.tag:
-            rec = {**rec, "tag": args.tag, "env_override": extra}
+            rec = {**rec, "tag": args.tag, "env_override": extra, "zoom_only_candidate": args.zoom_only_candidate}
         with open(args.json, "a") as f:
             f.write(json.dumps(rec) + "\n")
 
@@ -75,7 +76,7 @@ def main() -> None:
             cfg = {**{k: v for k, v in EVAL_WORLDS["quad"].items() if k != "num_agents"}, **extra}
             for rival in args.rivals:
                 ract, _ = load_policy(rival, device, greedy=False)
-                r = run_versus(act, ract, cfg, 2, args.quad_envs, 777)
+                r = run_versus(act, ract, cfg, 2, args.quad_envs, 777, (True, not args.zoom_only_candidate))
                 share = r["a_max_mass"] / (r["a_max_mass"] + r["b_max_mass"])
                 emit({"policy": spec, "part": "quad", "rival": rival, "share": share, **r})
                 print(
@@ -85,7 +86,10 @@ def main() -> None:
                 )
         if "crowd" in parts:
             panel = [load_policy(sp, device, greedy=False)[0] for sp in PANEL]
-            r = gauntlet(act, panel, {**EVAL_WORLDS["crowd"], **extra}, 4, args.crowd_envs, 4242)
+            r = gauntlet(
+                act, panel, {**EVAL_WORLDS["crowd"], **extra}, 4, args.crowd_envs, 4242,
+                panel_zoom=not args.zoom_only_candidate,
+            )
             emit({"policy": spec, "part": "crowd", "panel_specs": PANEL, **r})
             c = r["cand"]
             print(

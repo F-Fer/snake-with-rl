@@ -74,6 +74,11 @@ class SlitherVecEnv:
         self.sim.step(self._actions, self.grid, self.scalars, self.rewards, self.terminals, self.truncations)
         return self.grid, self.scalars, self.rewards, self.terminals, self.truncations
 
+    def set_zoom_off(self, mask) -> None:
+        """Rows where mask is true keep the fixed view when `view_zoom_exp` > 0. Applies from
+        the next observation on."""
+        self.sim.set_zoom_off(np.ascontiguousarray(mask, dtype=np.uint8).reshape(-1))
+
     def autopilot_actions(self) -> np.ndarray:
         """Actions [N, 2] of the scripted bot policy for every agent (a baseline)."""
         out = np.zeros((self.num_agents, 2), dtype=np.float32)

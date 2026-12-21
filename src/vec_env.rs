@@ -87,6 +87,14 @@ impl VecEnv {
         });
     }
 
+    /// `off[row]` = true: that agent row keeps the fixed view (see `Game::zoom_off`).
+    pub fn set_zoom_off(&mut self, off: &[bool]) {
+        let na = self.cfg.num_agents;
+        for (g, o) in self.games.iter_mut().zip(off.chunks(na)) {
+            g.zoom_off = o.iter().take(64).enumerate().fold(0, |m, (a, &b)| m | (u64::from(b) << a));
+        }
+    }
+
     /// Death counters summed over all games.
     pub fn stats(&self) -> GameStats {
         let mut t = GameStats::default();
