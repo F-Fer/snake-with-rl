@@ -53,6 +53,8 @@ def load_member(spec: str, device, scalar_dim: int) -> Member:
 
     ckpt = torch.load(spec, map_location=device, weights_only=False)
     agent, space, sdim = build_policy(ckpt, device, scalar_dim=scalar_dim)
+    for p in agent.parameters():  # frozen like snapshots, so stack_module_state can mix them
+        p.requires_grad_(False)
     name = spec.removeprefix("models/").removesuffix(".pt")
     return Member(name, "net", agent, space, sdim)
 

@@ -31,6 +31,8 @@ def main() -> None:
     p.add_argument("--quad-envs", type=int, default=128)
     p.add_argument("--crowd-envs", type=int, default=64)
     p.add_argument("--json", default="results/suite.jsonl")
+    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="override in every world (e.g. view_zoom_exp=0.6)")
+    p.add_argument("--tag", default="", help="stored with each result, to tell env variants apart")
     p.add_argument("--threads", type=int, default=4)
     args = p.parse_args()
     os.environ.setdefault("RAYON_NUM_THREADS", str(args.threads))
@@ -49,7 +51,11 @@ def main() -> None:
     parts = args.parts.split(",")
     defaults = default_config()
 
+    extra = {kv.split("=")[0]: float(kv.split("=")[1]) for kv in args.env}
+
     def emit(rec: dict) -> None:
+        if args.tag:
+            rec = {**rec, "tag": args.tag, "env_override": extra}
         with open(args.json, "a") as f:
             f.write(json.dumps(rec) + "\n")
 
@@ -57,7 +63,7 @@ def main() -> None:
         act, _ = load_policy(spec, device, greedy=False)
         t0 = time.time()
         if "bots" in parts:
-            cfg = {k: v for k, v in EVAL_WORLDS["bots"].items() if k in defaults}
+            cfg = {**{k: v for k, v in EVAL_WORLDS["bots"].items() if k in defaults}, **extra}
             r = evaluate(act, cfg, args.bots_envs, 12345)
             emit({"policy": spec, "part": "bots", **r})
             print(
@@ -66,7 +72,7 @@ def main() -> None:
                 flush=True,
             )
         if "quad" in parts:
-            cfg = {k: v for k, v in EVAL_WORLDS["quad"].items() if k != "num_agents"}
+            cfg = {**{k: v for k, v in EVAL_WORLDS["quad"].items() if k != "num_agents"}, **extra}
             for rival in args.rivals:
                 ract, _ = load_policy(rival, device, greedy=False)
                 r = run_versus(act, ract, cfg, 2, args.quad_envs, 777)
@@ -79,7 +85,7 @@ def main() -> None:
                 )
         if "crowd" in parts:
             panel = [load_policy(sp, device, greedy=False)[0] for sp in PANEL]
-            r = gauntlet(act, panel, dict(EVAL_WORLDS["crowd"]), 4, args.crowd_envs, 4242)
+            r = gauntlet(act, panel, {**EVAL_WORLDS["crowd"], **extra}, 4, args.crowd_envs, 4242)
             emit({"policy": spec, "part": "crowd", "panel_specs": PANEL, **r})
             c = r["cand"]
             print(

@@ -14,12 +14,16 @@ def main() -> None:
     latest: dict[tuple, dict] = {}
     for line in open(path):
         r = json.loads(line)
+        if r.get("tag"):
+            r["policy"] = f"{r['policy']} [{r['tag']}]"
         latest[(r["policy"], r["part"], r.get("rival"))] = r
     policies = list(dict.fromkeys(k[0] for k in latest))
     rivals = list(dict.fromkeys(k[2] for k in latest if k[1] == "quad"))
 
     def short(p: str) -> str:
-        return p.removeprefix("models/").removesuffix(".pt").removesuffix("/final")
+        name, _, tag = p.partition(" [")
+        name = name.removeprefix("models/").removesuffix(".pt").removesuffix("/final")
+        return f"{name} [{tag}" if tag else name
 
     head = ["policy", "bots: max mass", "bots: wall deaths", "bots: turn flips"]
     head += [f"quad vs {short(r)}" for r in rivals] + ["crowd share", "crowd max mass"]
