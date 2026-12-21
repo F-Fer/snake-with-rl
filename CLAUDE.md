@@ -48,6 +48,7 @@ SDL_VIDEODRIVER=dummy .venv/bin/python -m slither_env.viewer --save shot.png --f
     - `--pool` (`league.py`): opponent rows are each assigned a frozen member (checkpoint, glob, or `autopilot`), re-sampled when that snake's episode ends. `--snapshot-every` adds learner snapshots; sampling mixes the newest snapshot (`--self-frac`), uniform, and PFSP on each member's mass share vs the learner.
     - Legacy `--opponent X --opponents-per-env K` still works: a single world whose last K agents per game use X.
   - `eval_suite.py`: the standard check for a candidate: bot world, 2v2 head-to-heads in the 4-agent world (vs3b and gen2b are held out of all league pools), and the crowded `gauntlet.py` (4 candidate snakes + 8-policy panel). Appends to `results/suite.jsonl`.
+    `--zoom-only-candidate` (and `versus.py --no-zoom-b`) give zoom only to the candidate via `SlitherVecEnv.set_zoom_off(mask)`, so fixed-view policies keep the view they were trained with.
   - `evaluate.py`: averages the first episode of each agent; `load_policy` loads both checkpoints and baselines.
   - `versus.py` (`run_versus`): head-to-head in shared worlds.
   - `round_robin.py`: all pairs. It's resumable from its JSONL and writes a mass-share matrix to `results/round_robin.md`.
@@ -62,6 +63,12 @@ Lessons from the first training runs (Dec 2026):
 - **Pure self-play hurt.** Starting from a bot-trained policy and continuing with pure self-play made it worse head-to-head against that starting policy.
 - **Frozen opponents helped.** Training against frozen copies of an earlier policy made the learner clearly better than it.
 - **Watch for exploits of the scripted bots.** One example: edge farming happened when bots avoided the arena edge, leaving food there. Check `evaluate.py`'s `edge_time` and death causes after changing bot behaviour.
+
+Lessons from the league runs (Dec 21; `results/REPORT_league.md`, `results/` is gitignored):
+- **2v2 mass shares are noisy:** about ±0.035 (1σ) at 128–192 envs, because snakes in one world are correlated. Differences under ~0.07 are inconclusive.
+- **Zig-zag is learned:** discrete policies flip turn direction on ~45% of steps even greedily. The continuous head acting greedily flips on 13%.
+- **PFSP on mass share is nearly uniform:** member shares stay in 0.4–0.5, so share² weights barely differ.
+- **The bot-world `ep_*` values in the training log are biased low:** only short episodes finish within one update. Use `eval_suite.py`.
 
 Conventions:
 - **Determinism:** each game has its own seeded `Rng` (SplitMix64). Never use thread-local or global randomness in the sim.
